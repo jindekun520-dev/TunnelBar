@@ -67,6 +67,49 @@ ssh root@10.0.0.12 '
 - `-wol-addr 127.0.0.1:9912` 起网络唤醒接口（默认值，留空则关闭）。它只监听回环，远端经隧道访问时是 home 自己去 `Dial` 这个地址，所以回环就够，**局域网里其它机器连不上**；
 - `-wol-token` 可选令牌。只有在把接口改成监听局域网地址时才需要，否则留空；
 - `-wol-port 9` 魔术包 UDP 端口（少数老网卡只认 7）。
+- `-site <名字>` 声明这台 home 属于哪个站点（**一台 relay 挂多个内网时必须区分**）。不给就落到默认站点，即单内网部署的老行为。
+
+### 多内网：同一对 relay 端口挂第二台 home
+
+不用开新端口，也不用起第二个 relay。给第二台 home 加一个站点名即可：
+
+```bash
+scp bin/home.linux-amd64 root@192.168.112.24:/usr/local/bin/tunnel-home
+ssh root@192.168.112.24 'cat > /etc/systemd/system/tunnel-home.service' <<EOF
+[Unit]
+Description=Tunnel Home (office site 192.168.112.0/24)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/tunnel-home -relay 203.0.113.10:7000 -key "$PSK" -site office -status /run/tunnel-home.status -v
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ssh root@192.168.112.24 'systemctl daemon-reload && systemctl enable --now tunnel-home && tail -3 /var/log/tunnel-home.log'
+```
+
+（`/var/log/tunnel-home.log` 需要在 unit 里配 `StandardOutput=append:`，或直接 `journalctl -u tunnel-home -f`。）
+
+relay 侧确认两个站点都上线了：
+
+```bash
+curl -s http://127.0.0.1:9911/status
+# {"sites":{"default":{"gen":2,...},"office":{"gen":3,...}}, ...}
+```
+
+连哪个内网由 client 的 `-site` 决定（App 里就是「环境」菜单）：
+
+```bash
+./bin/client -relay 203.0.113.10:7100 -key "$PSK" -socks 1080                     # 默认站点
+./bin/client -relay 203.0.113.10:7100 -key "$PSK" -socks 1081 -site office         # 办公网
+```
+
+站点名大小写不敏感、限长 63 字节。**同一个站点只能有一台 home 在线**：同名的后上线者会把前一个踢掉（这是"重连即接管"的设计，免得旧连接假死卡住整个站点）。
 
 ### 看门狗（可选）
 

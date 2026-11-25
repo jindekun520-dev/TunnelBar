@@ -17,6 +17,23 @@ home ──(7000)──► relay ◄──(7100)── client ◄── SOCKS/�
                               gateway ──► 浏览器
 ```
 
+### 1.1 多站点：一个 relay 挂多个内网
+
+一个 relay 可以同时接多台 home，各自带一个**站点名**（`-site`）。client 建流时带站点名，relay 按站点把流转给对应的 home。**始终只用 7000/7100 这一对端口，不新增任何公网暴露面。**
+
+```
+home(家里, site=默认) ──► relay ◄── client(不带 -site)   ──► 10.10.1.0/24
+home(办公, site=office) ──►  ▲  ◄── client(-site office) ──► 192.168.112.0/24
+```
+
+两条配套规则：
+
+- **home 声明**：握手完成后第一帧是 `sid=0 + OPEN`，payload 就是站点名，relay 回 `OPEN_OK` 确认。老 home 不发这一帧 → 3 秒超时后按默认站点注册，行为与单站点时代完全一致。
+- **client 指定**：`OPEN` 帧 payload 最外层包一层 `[7][1B 长度][站点名][原目标]`，relay 解析并剥掉后转发内层。不带前缀的请求（老 client、202 上的 carweb-client、网关）一律归默认站点；如果此时只挂了一台 home，就直接用那台——单站点部署永远不会失配。
+
+路由表按站点隔离：某个站点的 home 掉线只重置**它自己**的流，另一个内网不受影响。
+
+
 ## 2. 握手与密钥派生
 
 明文 hello 共 18 字节：`magic('T') + version(1) + salt(16)`。salt 公开无碍。
@@ -55,6 +72,16 @@ session_key = HKDF-SHA256(PSK, salt_pair, "tunnel/v2/psk")
 | `0x10 FIN` | 半关闭：本方向不再发数据 |
 | `0x20 RST` | 异常终止整条流 |
 | `0x40 PING` / `0x80 PONG` | 心跳，仅 `streamID=0` |
+
+`streamID=0` 上还会出现两种控制帧：`OPEN`（payload=站点名）用于 home 声明自己属于哪个站点，`OPEN_OK` 是 relay 的确认回执。
+
+目标地址编码（`OPEN` 的 payload）在 TCP 基础上多了一层可选的**站点前缀**：
+
+```
+[7][1B 站点名长度][站点名][内层目标]
+```
+
+`7` 是新增的地址类型，只出现在 client→relay 方向；relay 剥掉后转发，home 永远看不到这一层。
 
 `MaxPayload = 32KB`，`maxCipherLen = MaxPayload + 64` 用于快速拒绝畸形帧；单帧写入有 10s 兜底超时（发送窗口长期为 0 时不能无限等，否则所有流一起挂死）。
 

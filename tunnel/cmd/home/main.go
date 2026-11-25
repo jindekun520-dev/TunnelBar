@@ -34,6 +34,10 @@ var (
 	wolAddr  string
 	wolToken string
 	wolPort  int
+	// site 是本 home 在 relay 上的站点标识。一个 relay 可以同时挂多个 home
+	// （家里的叫 home、办公网的叫 office），client 建流时点谁就转给谁。
+	// 留空 = 默认站点，与只有一台 home 的老部署完全一致。
+	site string
 )
 
 const (
@@ -62,6 +66,7 @@ func init() {
 	flag.StringVar(&wolAddr, "wol-addr", "127.0.0.1:9912", "WOL 唤醒接口监听地址（留空则关闭）")
 	flag.StringVar(&wolToken, "wol-token", "", "WOL 接口令牌，留空则不校验（仅建议配合回环监听）")
 	flag.IntVar(&wolPort, "wol-port", 9, "魔术包默认 UDP 端口（少数老网卡只认 7）")
+	flag.StringVar(&site, "site", "", "站点名（一个 relay 挂多台 home 时用来区分）：留空=默认站点，办公网填 office")
 }
 
 // statusInfo 是写给看门狗脚本的状态快照。
@@ -308,10 +313,21 @@ func connectOnce(psk []byte) *internal.Mux {
 		log.Printf("[home] 连接 relay 失败: %v", err)
 		return nil
 	}
-	log.Printf("[home] 已连上 relay %s (协议 v%d)", relayAddr, internal.ProtocolVersion)
-
 	sec.SetNoDelay()
-	return internal.NewMux(sec, onOpen)
+	m := internal.NewMux(sec, onOpen)
+	// 站点声明必须紧跟握手：relay 先读这一帧，才知道把这条连接挂到哪个站点下。
+	// 不发（或 relay 还是老版本）就落到默认站点，等于原来只有一台 home 的行为。
+	if site != "" {
+		if err := m.Hello(site); err != nil {
+			log.Printf("[home] 站点声明失败: %v", err)
+			sec.Close()
+			return nil
+		}
+		log.Printf("[home] 已连上 relay %s（协议 v%d，站点 %s）", relayAddr, internal.ProtocolVersion, site)
+	} else {
+		log.Printf("[home] 已连上 relay %s（协议 v%d，默认站点）", relayAddr, internal.ProtocolVersion)
+	}
+	return m
 }
 
 func run(psk []byte) {

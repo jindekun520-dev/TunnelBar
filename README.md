@@ -102,6 +102,7 @@
 | 能力 | 说明 | 组件 |
 |---|---|---|
 | 内网穿透 | home 主动外连，无需公网 IP、无需端口映射 | `home` + `relay` |
+| 多内网（站点） | 一个 relay 挂多台 home，每台一个站点名；client 用 `-site` 指定连哪个内网，**公网端口不变**；App 里就是菜单顶部的「环境 ▸」拨号切换 | `relay` + `home` + `client` + `TunnelBar.app` |
 | SOCKS5 代理 | 标准 SOCKS5，浏览器 / curl / `ProxyCommand` 直接用 | `client` |
 | 固定端口转发 | `本地端口:目标主机:目标端口`，给不认代理的程序 | `client` |
 | 全局直连（TUN） | 建虚拟网卡，内网网段直接路由进隧道，**程序完全不用配代理** | `client`（需 root） |

@@ -365,6 +365,14 @@ const (
 	// 隧道只承载 TCP/UDP，ICMP 无法直接穿过去，所以由家里那侧
 	// 代发一次 echo，把「通/不通」回传给本机。
 	addrICMP = 6
+	// addrSite 只出现在 client→relay 的 OPEN payload 最外层，用来指明这条流
+	// 该走哪个站点（家里的 home、办公网的 home …）。relay 解析后剥掉这一层，
+	// 只把内层目标转给对应站点的 home——home 永远看不到它。
+	//
+	// 只给「一个 relay 挂多个 home」用，端口仍是原来那一对，不额外暴露端口。
+	// 老 relay 不认识这个类型，会把整个 payload 原样转给 home，home 回
+	// OPEN_ERR「未知地址类型」——行为明确，绝不会把请求串到别的内网。
+	addrSite = 7
 )
 
 // 流承载的传输层协议。
@@ -430,6 +438,41 @@ func DecodeTargetProto(b []byte) (Target, error) {
 		return Target{}, err
 	}
 	return Target{Host: host, Port: port, Proto: ProtoTCP}, nil
+}
+
+// EncodeSiteTarget 在 OPEN payload 最外层加一个站点前缀。
+//
+//	site 为空 → 原样返回，保证「不带站点」的老行为一字不差。
+//	否则   → [7][1B 站点名长度][站点名][原 payload]
+//
+// 站点名限长 63 字节，免得一个手误把整帧撑坏。
+func EncodeSiteTarget(site string, inner []byte) (out []byte, err error) {
+	if site == "" {
+		return inner, nil
+	}
+	if len(site) > 63 {
+		return nil, errors.New("tunnel: 站点名过长（上限 63 字节）")
+	}
+	buf := make([]byte, 0, 2+len(site)+len(inner))
+	buf = append(buf, addrSite, byte(len(site)))
+	buf = append(buf, site...)
+	return append(buf, inner...), nil
+}
+
+// SplitSiteTarget 拆出 OPEN payload 最外层的站点前缀。
+// 没有前缀时 site 为空、rest 为原 payload（老客户端走这条路径）。
+func SplitSiteTarget(b []byte) (site string, rest []byte, err error) {
+	if len(b) == 0 || b[0] != addrSite {
+		return "", b, nil
+	}
+	if len(b) < 2 {
+		return "", nil, ErrBadFrame
+	}
+	n := int(b[1])
+	if n == 0 || len(b) < 2+n {
+		return "", nil, ErrBadFrame
+	}
+	return string(b[2 : 2+n]), b[2+n:], nil
 }
 
 // EncodeTarget 把 host:port 编码进 OPEN 帧 payload。

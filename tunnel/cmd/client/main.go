@@ -43,6 +43,9 @@ var (
 	lingerTO   time.Duration
 	statusAddr string
 	verbose    bool
+	// site 是本 client 要连的站点（home / office …），空 = 默认站点。
+	// 站点判断在 relay 侧做，端口不变，不额外暴露任何公网端口。
+	site string
 
 	tunEnabled bool
 	hedgeOpen  bool
@@ -65,6 +68,7 @@ func init() {
 	flag.DurationVar(&lingerTO, "linger", 60*time.Second, "单方向结束后等待另一方向的最长时间")
 	flag.DurationVar(&finGuard, "fin-guard", internal.DefaultFinGuard, "关闭流之前多等一会儿再发 FIN，规避 relay 路由 ID 复用导致的串包")
 	flag.StringVar(&statusAddr, "status", "", "本地状态接口监听地址，如 127.0.0.1:9908（留空则不启用）")
+	flag.StringVar(&site, "site", "", "站点名（relay 侧按它选 home）：留空=默认站点（家里），办公网填 office")
 	flag.BoolVar(&verbose, "v", false, "输出详细日志")
 
 	flag.BoolVar(&hedgeOpen, "hedge", false, "建流超时时并行发起第二条（需新版 relay，旧版 relay 会因流 ID 复用误杀，默认关闭）")
@@ -143,7 +147,9 @@ func (t *tunnel) dialOne() (*internal.Mux, error) {
 	if err != nil {
 		return nil, err
 	}
-	return internal.NewMux(sec, nil), nil
+	m := internal.NewMux(sec, nil)
+	m.SetSite(site)
+	return m, nil
 }
 
 // maintain 保证池中始终有 size 条可用连接。
@@ -730,7 +736,13 @@ func main() {
 	if os.Geteuid() == 0 {
 		killStaleInstances()
 	}
-	log.Printf("[client] 协议 v%d 启动，relay=%s，池大小=%d", internal.ProtocolVersion, relayAddr, poolSize)
+	// 站点名带进启动日志：出现「连上了但访问不了」时，第一眼看的就是这一行。
+	siteLabel := site
+	if siteLabel == "" {
+		siteLabel = "默认"
+	}
+	log.Printf("[client] 协议 v%d 启动，relay=%s，池大小=%d，站点=%s",
+		internal.ProtocolVersion, relayAddr, poolSize, siteLabel)
 
 	startedAt := time.Now()
 	t := newTunnel(relayAddr, []byte(clientKey), poolSize)

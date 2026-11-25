@@ -175,6 +175,32 @@ enum Keychain {
     }
 }
 
+/// 一个「环境」= 一组互不干扰的隧道参数。
+///
+/// relay 侧用 `-site` 区分不同内网（一个 relay 挂多台 home，端口仍是原来那对，
+/// 不额外暴露任何公网端口）。切换到某个环境时，App 把这组值写回扁平字段并
+/// 重启 client——扁平字段始终是「当前生效值」的唯一来源，其余代码不用改。
+struct SiteProfile: Codable {
+    /// 菜单里显示的名字：家里 / 办公网
+    var name: String
+    /// 这个环境的 relay 地址（同一个 relay 的不同站点，地址相同、siteID 不同）
+    var relay: String
+    /// 传给 client 的 `-site`；空串 = 默认站点（家里那台的部署方式）
+    var siteID: String = ""
+    /// 该站点独立的预共享密钥；空 = 沿用全局 key
+    var key: String = ""
+    /// 切换后 TUN 要接管的网段
+    var tunRoutes: [String] = []
+    /// 这个环境下的资产清单
+    var assets: [Asset] = []
+    /// 菜单里的小字说明，例如「10.10.1.0/24 · 6 个资产」
+    var note: String = ""
+
+    var displayTitle: String {
+        note.isEmpty ? name : "\(name) — \(note)"
+    }
+}
+
 struct Config: Codable {
     var relay: String = "relay.example.com:7100"
     var key: String = ""
@@ -220,6 +246,12 @@ struct Config: Codable {
     var tunRoutes: [String] = ["10.0.0.0/24"]
     /// TUN 接口 MTU，隧道再套一层 TCP，留出余量避免二次分片
     var tunMTU: Int = 1400
+
+    /// 多环境（家里 / 办公网 …）。为空时菜单里不显示「环境」子菜单，
+    /// 行为与只有一个内网的老版本完全一致。
+    var sites: [SiteProfile] = []
+    /// 当前选中的环境名；空 = 没启用多环境
+    var activeSite: String = ""
 
     // 网络唤醒（Wake-on-LAN）
     /// 魔术包 UDP 端口。9 最常见；少数老网卡只认 7
@@ -279,6 +311,8 @@ struct Config: Codable {
         tunEnabled = try c.decodeIfPresent(Bool.self, forKey: .tunEnabled) ?? d.tunEnabled
         tunRoutes = try c.decodeIfPresent([String].self, forKey: .tunRoutes) ?? d.tunRoutes
         tunMTU = try c.decodeIfPresent(Int.self, forKey: .tunMTU) ?? d.tunMTU
+        sites = try c.decodeIfPresent([SiteProfile].self, forKey: .sites) ?? d.sites
+        activeSite = try c.decodeIfPresent(String.self, forKey: .activeSite) ?? d.activeSite
         wolPort = try c.decodeIfPresent(Int.self, forKey: .wolPort) ?? d.wolPort
         wolBroadcast = try c.decodeIfPresent([String].self, forKey: .wolBroadcast) ?? d.wolBroadcast
         wolEndpoint = try c.decodeIfPresent(String.self, forKey: .wolEndpoint) ?? d.wolEndpoint
@@ -301,7 +335,52 @@ struct Config: Codable {
             cfg.migrateToAssets()
             cfg.save()
         }
+        // 老配置（只有一套扁平参数）自动收成一个「家里」环境：
+        // 菜单里从此有「环境」可切，不必手写 JSON。
+        if cfg.sites.isEmpty, !cfg.relay.isEmpty {
+            let p = SiteProfile(name: "家里", relay: cfg.relay, siteID: "", key: cfg.key,
+                                tunRoutes: cfg.tunRoutes, assets: cfg.assets,
+                                note: cfg.tunRoutes.joined(separator: " "))
+            cfg.sites = [p]
+            cfg.activeSite = p.name
+            cfg.save()
+        }
         return cfg
+    }
+
+    // MARK: - 多环境
+
+    /// 当前选中的环境；没启用多环境时为 nil
+    var activeSiteProfile: SiteProfile? {
+        sites.first { $0.name == activeSite }
+    }
+
+    /// 当前环境要传给 client 的 `-site`（空 = 默认站点，即家里那台的部署方式）
+    var effectiveSiteID: String { activeSiteProfile?.siteID ?? "" }
+
+    /// 当前环境实际使用的 PSK：环境里单独配了就用它的，否则用全局 key
+    var effectiveKey: String {
+        if let k = activeSiteProfile?.key, !k.isEmpty { return k }
+        return key
+    }
+
+    /// 切走之前，把当前扁平字段写回它自己的环境里（像保存一份快照）。
+    /// 不这么做的话，在环境 A 里改了资产、切到 B 再切回来，改动就丢了。
+    mutating func stashActiveSite() {
+        guard let idx = sites.firstIndex(where: { $0.name == activeSite }) else { return }
+        sites[idx].relay = relay
+        sites[idx].key = key
+        sites[idx].tunRoutes = tunRoutes
+        sites[idx].assets = assets
+    }
+
+    /// 把某个环境载入到扁平字段（之后它就是「当前生效值」）
+    mutating func applySite(_ p: SiteProfile) {
+        relay = p.relay
+        if !p.key.isEmpty { key = p.key }
+        tunRoutes = p.tunRoutes
+        assets = p.assets
+        activeSite = p.name
     }
 
     /// 实际传给 client 的 `-forward`：资产派生 + 手工临时规则。
@@ -1290,22 +1369,29 @@ func labBinaryPath(_ name: String) -> String {
 }
 
 func makeProductionSpec(_ cfg: Config, tun: Bool) -> Runner.Spec {
-    Runner.Spec(
+    // 站点参数只在选了非默认环境时才加：家里那台仍按「不带 -site」的老方式跑，
+    // 202 上的 carweb-client 与网关因此完全不受影响。
+    var args: [String] = [
+        "-relay", cfg.relay,
+        "-key", cfg.effectiveKey,
+        "-socks", "\(cfg.socksPort)",
+        "-status", "127.0.0.1:\(cfg.statusPort)",
+        "-pool", "\(cfg.pool)",
+        "-forward", cfg.effectiveForwards.joined(separator: ","),
+        "-v",
+    ]
+    if !cfg.effectiveSiteID.isEmpty {
+        args += ["-site", cfg.effectiveSiteID]
+    }
+    if tun {
+        args += ["-tun", "-tun-routes", cfg.tunRoutes.joined(separator: ","), "-tun-mtu", "\(cfg.tunMTU)"]
+    }
+    return Runner.Spec(
         name: "client",
         // TUN 模式必须以 root 运行，而 sudoers 里配的是无空格包装脚本；
         // 普通模式直接跑 App 内的二进制，不需要任何授权。
         exe: tun ? "/usr/local/bin/tunnelbar-client" : clientBinaryPath(),
-        args: [
-            "-relay", cfg.relay,
-            "-key", cfg.key,
-            "-socks", "\(cfg.socksPort)",
-            "-status", "127.0.0.1:\(cfg.statusPort)",
-            "-pool", "\(cfg.pool)",
-            "-forward", cfg.effectiveForwards.joined(separator: ","),
-            "-v",
-        ] + (tun
-             ? ["-tun", "-tun-routes", cfg.tunRoutes.joined(separator: ","), "-tun-mtu", "\(cfg.tunMTU)"]
-             : []),
+        args: args,
         log: Paths.logs.appendingPathComponent("client.log"),
         sudo: tun
     )
@@ -1537,6 +1623,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let resourcesItem = NSMenuItem(title: "资源", action: nil, keyEquivalent: "")
     private let forwardsItem = NSMenuItem(title: "端口转发", action: nil, keyEquivalent: "")
     private let poolItem = NSMenuItem(title: "连接池", action: nil, keyEquivalent: "")
+    /// 「环境」：家里 / 办公网 …（拨号式切换，内容在 menuWillOpen 里动态生成）
+    private let siteItem = NSMenuItem(title: "环境", action: nil, keyEquivalent: "")
     /// 「连接池」每行的完整明细，点行即复制（key 与菜单项 tag 对应）
     private var poolDetail: [Int: String] = [:]
     private let tunItem = NSMenuItem(title: "全局直连（TUN）", action: nil, keyEquivalent: "")
@@ -1707,6 +1795,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         resourcesItem.submenu = NSMenu()
         forwardsItem.submenu = NSMenu()
         poolItem.submenu = NSMenu()
+        // 环境切换放最上面：换内网是「开关」级别的操作，不该埋在工具区
+        siteItem.submenu = NSMenu()
+        menu.addItem(siteItem)
         menu.addItem(resourcesItem)
         menu.addItem(forwardsItem)
         menu.addItem(poolItem)
@@ -1746,6 +1837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         rebuildAssetMenu()
         rebuildForwardMenu()
+        rebuildSiteMenu()
         let n = menu.items.filter { !$0.isSeparatorItem }.count
         appLog("菜单构建完成，共 \(n) 项" + "；状态项长度=\(statusItem.button == nil ? -1 : statusItem.button!.bounds.width)")
     }
@@ -1761,6 +1853,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildAssetMenu()
         rebuildForwardMenu()
         rebuildPoolMenu()
+        rebuildSiteMenu()
         refreshTunItem()
 
         // 打开面板就探一轮：用户看到的必须是新鲜结论，不是几十秒前的。
@@ -2343,6 +2436,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ///   全都很慢 → 本机网络/热点；
     ///   只有一条慢 → 这条通道拥塞，看看是不是被标成「隔离」；
     ///   到这里都正常、端到端却慢 → relay 与家里那一跳的事。
+    // MARK: 环境（家里 / 办公网）
+
+    /// 重建「环境」子菜单：每个环境一行，当前那个打勾。
+    ///
+    /// 切换语义是「拨号」：点另一个环境 = 断开当前站点、按它的 relay/站点名/资产
+    /// 重连。relay 侧用 `-site` 区分内网，公网端口不变。
+    private func rebuildSiteMenu() {
+        guard let sub = siteItem.submenu else { return }
+        sub.removeAllItems()
+        sub.autoenablesItems = false
+
+        guard !cfg.sites.isEmpty else {
+            siteItem.title = "环境"
+            let none = NSMenuItem(title: "只有一个环境（未配置多站点）", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            sub.addItem(none)
+            return
+        }
+
+        let active = cfg.activeSiteProfile
+        siteItem.title = "环境 · \(active?.name ?? "未选")"
+
+        for p in cfg.sites {
+            let item = NSMenuItem(title: p.displayTitle, action: #selector(pickSite(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = p.name
+            item.state = (p.name == cfg.activeSite) ? .on : .off
+            item.image = menuIcon(p.name == cfg.activeSite ? "largecircle.fill.circle" : "circle")
+            // 隧道没连时也允许先选好，连上就按这个环境走
+            item.isEnabled = true
+            sub.addItem(item)
+        }
+
+        sub.addItem(.separator())
+        let hint = NSMenuItem(title: active.map { "当前连到：\($0.relay)\($0.siteID.isEmpty ? "" : " · 站点 \($0.siteID)")" } ?? "",
+                              action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        sub.addItem(hint)
+
+        let edit = NSMenuItem(title: "编辑环境配置…", action: #selector(openConfig), keyEquivalent: "")
+        edit.target = self
+        edit.image = menuIcon("doc.text")
+        sub.addItem(edit)
+    }
+
+    /// 点了某个环境
+    @objc private func pickSite(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        switchSite(to: name)
+    }
+
+    private func switchSite(to name: String) {
+        guard let target = cfg.sites.first(where: { $0.name == name }) else { return }
+        if name == cfg.activeSite, runner.running {
+            appLog("环境 \(name) 已是当前环境，忽略")
+            return
+        }
+        // 先把当前这套参数存回它自己的环境，切回来时原样还原
+        cfg.stashActiveSite()
+        let wasRunning = runner.running
+        cfg.applySite(target)
+        cfg.save()
+        appLog("切换环境 -> \(name)（relay=\(cfg.relay)，站点=\(cfg.effectiveSiteID.isEmpty ? "默认" : cfg.effectiveSiteID)，"
+               + "路由段=\(cfg.tunRoutes.joined(separator: ","))，资产 \(cfg.assets.count) 个）")
+
+        rebuildSiteMenu()
+        rebuildAssetMenu()
+        refreshTunItem()
+        // 参数变化只能靠重启 client 生效；没连的时候什么都不用做
+        if wasRunning {
+            startProduction()
+            appLog("已按环境 \(name) 重启 client")
+        }
+        refreshMenu()
+    }
+
     private func rebuildPoolMenu() {
         guard let sub = poolItem.submenu else { return }
         sub.removeAllItems()
@@ -3524,17 +3693,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshMenu() {
         let st = status
+        // 首行永远带当前环境：连了两个内网之后，「我现在连的是哪」比吞吐更重要
+        let siteTag = cfg.activeSiteProfile.map { "［\($0.name)］" } ?? ""
         if runner.running {
             if let st {
                 if st.ready {
-                    headerItem.title = "已连接 · 池 \(st.poolAlive)/\(st.poolTotal)"
+                    headerItem.title = "已连接\(siteTag) · 池 \(st.poolAlive)/\(st.poolTotal)"
                 } else if (st.failCount ?? 0) > 0 && (st.okCount ?? 0) == 0 {
                     // 一次都没成功过：不是"连接中"，是根本连不上中继
-                    headerItem.title = "连不上中继 · 已重试 \(st.failCount ?? 0) 次"
+                    headerItem.title = "连不上中继\(siteTag) · 已重试 \(st.failCount ?? 0) 次"
                 } else if st.uptimeSec < 5 {
-                    headerItem.title = "启动中…"
+                    headerItem.title = "启动中\(siteTag)…"
                 } else {
-                    headerItem.title = "连接中… 池 \(st.poolAlive)/\(st.poolTotal)"
+                    headerItem.title = "连接中\(siteTag)… 池 \(st.poolAlive)/\(st.poolTotal)"
                 }
                 let tip = diagnose(st)
                 errorItem.title = tip
@@ -3551,7 +3722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 toggleItem.title = "断开连接"
             }
         } else {
-            headerItem.title = "未连接"
+            headerItem.title = cfg.activeSiteProfile.map { "未连接 · \($0.name)" } ?? "未连接"
             trafficItem.title = "流量 —"
             streamItem.title = "活跃流 —"
             errorItem.title = ""

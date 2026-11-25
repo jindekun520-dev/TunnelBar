@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,10 @@ var (
 	homeTimeout time.Duration
 )
 
+// helloTimeout 是「握手完等 home 报站点名」的上限。
+// 老 home 不会报，超时就按默认站点注册——不能让升级过渡期卡住连接。
+const helloTimeout = 3 * time.Second
+
 func init() {
 	flag.IntVar(&homePort, "home", 7000, "home 侧监听端口")
 	flag.IntVar(&clientPort, "client", 7100, "client 侧监听端口")
@@ -44,6 +49,9 @@ type route struct {
 	sess      *clientSess
 	clientSID uint32
 	createdAt time.Time
+	// site 记下这条流属于哪个站点。home 掉线时只清它自己站点下的流，
+	// 不能像以前那样「一断就清空全部」——否则办公网抽一下会把家里的流也砍掉。
+	site string
 }
 
 // clientSess 是一条客户端连接及其流映射。
@@ -58,14 +66,27 @@ type clientSess struct {
 type homeConn struct {
 	sec      *internal.SecureConn
 	gen      uint64
+	site     string
+	since    time.Time
 	lastRecv atomic.Int64 // unix nano
+}
+
+// defaultSite 是不带站点的连接（老 client、202 上的 carweb-client）落到的站点。
+const defaultSite = "default"
+
+// normalizeSite 统一站点名的大小写与空白，空串归到默认站点。
+func normalizeSite(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return defaultSite
+	}
+	return s
 }
 
 type relay struct {
 	mu      sync.RWMutex
-	home    *homeConn
+	homes   map[string]*homeConn
 	homeGen uint64
-	since   time.Time
 
 	rmu     sync.Mutex
 	routes  map[uint32]*route
@@ -80,35 +101,50 @@ type relay struct {
 }
 
 var rl = &relay{
+	homes:   make(map[string]*homeConn),
 	routes:  make(map[uint32]*route),
 	clients: make(map[*clientSess]struct{}),
 }
 
 // ─── home 侧 ────────────────────────────────────────────────────
 
-func (r *relay) currentHome() *homeConn {
+// currentHome 取某个站点的 home。空站点名按默认站点处理。
+//
+// 兜底规则只对默认站点生效：**只挂了一台 home 时，它就是默认站点**。
+// 这样「老 client 不带站点」在同城单站点部署下永远不会失配。
+func (r *relay) currentHome(site string) *homeConn {
+	site = normalizeSite(site)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.home
+	if h := r.homes[site]; h != nil {
+		return h
+	}
+	if site == defaultSite && len(r.homes) == 1 {
+		for _, h := range r.homes {
+			return h
+		}
+	}
+	return nil
 }
 
-func (r *relay) registerHome(h *homeConn) *homeConn {
+func (r *relay) registerHome(site string, h *homeConn) *homeConn {
 	r.mu.Lock()
-	old := r.home
+	old := r.homes[site]
 	r.homeGen++
 	h.gen = r.homeGen
-	r.home = h
-	r.since = time.Now()
+	h.site = site
+	h.since = time.Now()
+	r.homes[site] = h
 	r.mu.Unlock()
 	r.totalHome.Add(1)
 	return old
 }
 
 // unregisterHome 只在 generation 匹配时清理，避免旧连接退出时误清新连接。
-func (r *relay) unregisterHome(gen uint64) {
+func (r *relay) unregisterHome(site string, gen uint64) {
 	r.mu.Lock()
-	if r.home != nil && r.home.gen == gen {
-		r.home = nil
+	if h := r.homes[site]; h != nil && h.gen == gen {
+		delete(r.homes, site)
 	}
 	r.mu.Unlock()
 }
@@ -139,12 +175,39 @@ func (r *relay) handleHomeConn(c net.Conn) {
 	}
 	h := &homeConn{sec: sec}
 	h.lastRecv.Store(time.Now().UnixNano())
-	old := r.registerHome(h)
+
+	// 站点声明：新 home 握手完立刻发一帧（sid=0 + OPEN，payload=站点名）。
+	// 老 home 不发，等 helloTimeout 超时后按默认站点注册——与改造前完全一致。
+	site := defaultSite
+	_ = c.SetReadDeadline(time.Now().Add(helloTimeout))
+	for {
+		f, err := sec.ReadFrame()
+		if err != nil {
+			break // 超时/对端直接关：按默认站点继续
+		}
+		if f.StreamID == internal.CtrlStreamID && f.Flags&internal.FlagOpen != 0 {
+			site = normalizeSite(string(f.Payload))
+			_ = sec.WriteFrame(internal.Frame{
+				StreamID: internal.CtrlStreamID,
+				Flags:    internal.FlagOpenOK,
+				Payload:  []byte(site),
+			})
+			break
+		}
+		if f.StreamID == internal.CtrlStreamID && f.Flags&internal.FlagPing != 0 {
+			_ = sec.WriteFrame(internal.Frame{StreamID: internal.CtrlStreamID, Flags: internal.FlagPong})
+			continue
+		}
+		break // 其它帧不吞：按默认站点继续
+	}
+	_ = c.SetReadDeadline(time.Time{})
+
+	old := r.registerHome(site, h)
 	if old != nil {
-		log.Printf("[relay] 新 home 上线，主动断开旧连接 gen=%d", old.gen)
+		log.Printf("[relay] 站点 %s 的新 home 上线，主动断开旧连接 gen=%d", site, old.gen)
 		old.sec.Close()
 	}
-	log.Printf("[relay] home 已注册 gen=%d from %s", h.gen, c.RemoteAddr())
+	log.Printf("[relay] home 已注册 site=%s gen=%d from %s", site, h.gen, c.RemoteAddr())
 
 	stop := make(chan struct{})
 	// 心跳：保持 NAT 映射，同时探测对端存活。
@@ -170,8 +233,8 @@ func (r *relay) handleHomeConn(c net.Conn) {
 
 	r.homeReadLoop(h)
 	close(stop)
-	r.unregisterHome(h.gen)
-	log.Printf("[relay] home gen=%d 已断开", h.gen)
+	r.unregisterHome(h.site, h.gen)
+	log.Printf("[relay] home 已断开 site=%s gen=%d", h.site, h.gen)
 }
 
 func (r *relay) homeReadLoop(h *homeConn) {
@@ -181,7 +244,7 @@ func (r *relay) homeReadLoop(h *homeConn) {
 			if verbose {
 				log.Printf("[relay] home 读帧结束: %v", err)
 			}
-			r.dropAllRoutes()
+			r.dropSiteRoutes(h.site)
 			return
 		}
 		h.lastRecv.Store(time.Now().UnixNano())
@@ -198,6 +261,12 @@ func (r *relay) homeReadLoop(h *homeConn) {
 			if f.Flags&internal.FlagRST == 0 {
 				_ = h.sec.WriteFrame(internal.Frame{StreamID: f.StreamID, Flags: internal.FlagRST})
 			}
+			continue
+		}
+		// 路由 ID 全局唯一，但要防一条 home 误发别人的流 ID：
+		// 站点对不上就回 RST，绝不跨站点串数据。
+		if rt.site != h.site {
+			_ = h.sec.WriteFrame(internal.Frame{StreamID: f.StreamID, Flags: internal.FlagRST})
 			continue
 		}
 
@@ -268,18 +337,34 @@ func (r *relay) clientReadLoop(sess *clientSess) {
 			continue
 		}
 
-		h := r.currentHome()
-		if h == nil {
-			// 无 home 在线：立即明确拒绝，而不是让客户端干等。
-			_ = sess.sec.WriteFrame(internal.Frame{
-				StreamID: f.StreamID,
-				Flags:    internal.FlagOpenErr,
-				Payload:  []byte{internal.ErrCodeRefuse},
-			})
-			continue
-		}
-
 		if f.Flags&internal.FlagOpen != 0 {
+			// 先剥站点前缀：没有前缀就是老客户端的请求，归默认站点。
+			site, target, serr := internal.SplitSiteTarget(f.Payload)
+			if serr != nil {
+				_ = sess.sec.WriteFrame(internal.Frame{
+					StreamID: f.StreamID,
+					Flags:    internal.FlagOpenErr,
+					Payload:  []byte{internal.ErrCodeBad},
+				})
+				continue
+			}
+			site = normalizeSite(site)
+			if verbose {
+				log.Printf("[relay] 建流 site=%s payload=%x", site, target)
+			}
+
+			h := r.currentHome(site)
+			if h == nil {
+				if verbose {
+					log.Printf("[relay] 站点 %s 没有 home 在线，拒绝建流", site)
+				}
+				_ = sess.sec.WriteFrame(internal.Frame{
+					StreamID: f.StreamID,
+					Flags:    internal.FlagOpenErr,
+					Payload:  []byte{internal.ErrCodeRefuse},
+				})
+				continue
+			}
 			rid, ok := r.allocRID()
 			if !ok {
 				_ = sess.sec.WriteFrame(internal.Frame{
@@ -289,7 +374,7 @@ func (r *relay) clientReadLoop(sess *clientSess) {
 				})
 				continue
 			}
-			if err := r.bindRoute(rid, sess, f.StreamID); err != nil {
+			if err := r.bindRoute(rid, sess, f.StreamID, site); err != nil {
 				_ = sess.sec.WriteFrame(internal.Frame{
 					StreamID: f.StreamID,
 					Flags:    internal.FlagOpenErr,
@@ -297,7 +382,8 @@ func (r *relay) clientReadLoop(sess *clientSess) {
 				})
 				continue
 			}
-			if err := h.sec.WriteFrame(internal.Frame{StreamID: rid, Flags: internal.FlagOpen, Payload: f.Payload}); err != nil {
+			// 转发给 home 的是**剥掉站点层**的内层目标。
+			if err := h.sec.WriteFrame(internal.Frame{StreamID: rid, Flags: internal.FlagOpen, Payload: target}); err != nil {
 				r.dropRouteByRID(rid)
 				_ = sess.sec.WriteFrame(internal.Frame{
 					StreamID: f.StreamID,
@@ -308,12 +394,29 @@ func (r *relay) clientReadLoop(sess *clientSess) {
 			continue
 		}
 
+		h := r.currentHome("")
+		if h == nil {
+			// 无 home 在线：立即明确拒绝，而不是让客户端干等。
+			_ = sess.sec.WriteFrame(internal.Frame{
+				StreamID: f.StreamID,
+				Flags:    internal.FlagOpenErr,
+				Payload:  []byte{internal.ErrCodeRefuse},
+			})
+			continue
+		}
+
 		rid, ok := sess.ridOf(f.StreamID)
 		if !ok {
 			if f.Flags&internal.FlagRST == 0 {
 				_ = sess.sec.WriteFrame(internal.Frame{StreamID: f.StreamID, Flags: internal.FlagRST})
 			}
 			continue
+		}
+		// 数据帧必须走它自己那条流所属站点的 home。
+		if rt := r.lookupRoute(rid); rt != nil {
+			if hs := r.currentHome(rt.site); hs != nil {
+				h = hs
+			}
 		}
 		if err := h.sec.WriteFrame(internal.Frame{StreamID: rid, Flags: f.Flags, Payload: f.Payload}); err != nil {
 			r.dropRouteByRID(rid)
@@ -348,13 +451,13 @@ func (r *relay) allocRID() (uint32, bool) {
 	return 0, false
 }
 
-func (r *relay) bindRoute(rid uint32, sess *clientSess, clientSID uint32) error {
+func (r *relay) bindRoute(rid uint32, sess *clientSess, clientSID uint32, site string) error {
 	r.rmu.Lock()
 	if _, used := r.routes[rid]; used {
 		r.rmu.Unlock()
 		return internal.ErrBadFrame
 	}
-	r.routes[rid] = &route{sess: sess, clientSID: clientSID, createdAt: time.Now()}
+	r.routes[rid] = &route{sess: sess, clientSID: clientSID, createdAt: time.Now(), site: site}
 	r.rmu.Unlock()
 
 	sess.mu.Lock()
@@ -393,22 +496,30 @@ func (r *relay) dropRouteByRID(rid uint32) {
 	r.activeFlow.Add(-1)
 }
 
-// dropAllRoutes 在 home 掉线时清理全部路由，并通知各客户端流已重置。
-func (r *relay) dropAllRoutes() {
+// dropSiteRoutes 在某个站点的 home 掉线时，只清理这个站点的路由。
+//
+// 以前是「一断就清空全部」：现在一个 relay 挂多个 home，办公网那边抽一下
+// 不能把家里的流一起砍掉，否则表现就是「用着用着全断了」。
+func (r *relay) dropSiteRoutes(site string) {
 	r.rmu.Lock()
-	victims := r.routes
-	r.routes = make(map[uint32]*route)
+	victims := make([]*route, 0, 16)
+	for rid, rt := range r.routes {
+		if rt.site == site {
+			victims = append(victims, rt)
+			delete(r.routes, rid) // 不回收 rid，见 allocRID 注释
+		}
+	}
 	r.rmu.Unlock()
 
-	r.activeFlow.Store(0)
 	for _, rt := range victims {
 		rt.sess.mu.Lock()
 		delete(rt.sess.bySID, rt.clientSID)
 		rt.sess.mu.Unlock()
+		r.activeFlow.Add(-1)
 		_ = rt.sess.sec.WriteFrame(internal.Frame{StreamID: rt.clientSID, Flags: internal.FlagRST})
 	}
 	if len(victims) > 0 {
-		log.Printf("[relay] home 掉线，已重置 %d 条流", len(victims))
+		log.Printf("[relay] 站点 %s 的 home 掉线，已重置 %d 条流", site, len(victims))
 	}
 }
 
@@ -430,17 +541,18 @@ func (sess *clientSess) cleanup(r *relay) {
 	sess.bySID = make(map[uint32]uint32)
 	sess.mu.Unlock()
 
-	h := r.currentHome()
+	// 每条流按它自己的站点找 home，把 RST 发回正确的内网侧。
 	for _, rid := range rids {
 		r.rmu.Lock()
-		_, ok := r.routes[rid]
+		rt, ok := r.routes[rid]
 		delete(r.routes, rid)
 		r.rmu.Unlock()
-		if ok {
-			r.activeFlow.Add(-1)
-			if h != nil {
-				_ = h.sec.WriteFrame(internal.Frame{StreamID: rid, Flags: internal.FlagRST})
-			}
+		if !ok {
+			continue
+		}
+		r.activeFlow.Add(-1)
+		if h := r.currentHome(rt.site); h != nil {
+			_ = h.sec.WriteFrame(internal.Frame{StreamID: rid, Flags: internal.FlagRST})
 		}
 	}
 	sess.sec.Close()
@@ -454,10 +566,31 @@ func (r *relay) serveStatus() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, req *http.Request) {
+		type siteSnap struct {
+			Gen      uint64 `json:"gen"`
+			Since    int64  `json:"since_unix"`
+			IdleSecs int64  `json:"idle_s"`
+		}
 		r.mu.RLock()
-		homeUp := r.home != nil
-		since := r.since
-		gen := r.homeGen
+		sites := make(map[string]siteSnap, len(r.homes))
+		var anySince time.Time
+		var maxGen uint64
+		for name, h := range r.homes {
+			sites[name] = siteSnap{
+				Gen:      h.gen,
+				Since:    h.since.Unix(),
+				IdleSecs: int64(time.Since(time.Unix(0, h.lastRecv.Load())).Seconds()),
+			}
+			if anySince.IsZero() || h.since.Before(anySince) {
+				anySince = h.since
+			}
+			if h.gen > maxGen {
+				maxGen = h.gen
+			}
+		}
+		homeUp := len(r.homes) > 0
+		since := anySince
+		gen := maxGen
 		r.mu.RUnlock()
 
 		r.clientsMu.RLock()
@@ -465,9 +598,10 @@ func (r *relay) serveStatus() {
 		r.clientsMu.RUnlock()
 
 		type snapshot struct {
-			Home       bool   `json:"home_online"`
-			HomeGen    uint64 `json:"home_gen"`
-			HomeSince  int64  `json:"home_since_unix"`
+			Home       bool                `json:"home_online"`
+			HomeGen    uint64              `json:"home_gen"`
+			HomeSince  int64               `json:"home_since_unix"`
+			Sites      map[string]siteSnap `json:"sites"`
 			Clients    int    `json:"clients"`
 			ActiveFlow int64  `json:"active_flows"`
 			TotalConns uint64 `json:"total_clients"`
@@ -479,6 +613,7 @@ func (r *relay) serveStatus() {
 			Home:       homeUp,
 			HomeGen:    gen,
 			HomeSince:  since.Unix(),
+			Sites:      sites,
 			Clients:    nClients,
 			ActiveFlow: r.activeFlow.Load(),
 			TotalConns: r.totalConn.Load(),

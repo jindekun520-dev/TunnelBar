@@ -87,6 +87,10 @@ type Mux struct {
 	// bornAt 是会话建立时间，用于「还没收到过任何帧」的新连接做存活判断。
 	bornAt time.Time
 
+	// site 是本会话（initiator 侧）要去的站点名。空 = 不带站点前缀，
+	// 与老行为完全一致；relay 侧把它当作默认站点。
+	site string
+
 	// 心跳往返测量：PingSentAt 是最近一次心跳发出时刻（0=无在途），
 	// LastRTT/LastRTTAt 是上一轮测到的往返时间与测量时刻。
 	// 只做观测，不参与任何调度决策。
@@ -113,6 +117,25 @@ func (m *Mux) RTT() (time.Duration, time.Time, bool) {
 
 // BornAt 返回会话建立时间。
 func (m *Mux) BornAt() time.Time { return m.bornAt }
+
+// SetSite 设置本会话要去的站点（client 侧用）。必须在开流之前调用；
+// 空字符串表示不带站点前缀，由 relay 归到默认站点。
+func (m *Mux) SetSite(site string) { m.site = site }
+
+// Site 返回本会话的站点名。
+func (m *Mux) Site() string { return m.site }
+
+// Hello 向 relay 声明本连接属于哪个站点（home 侧用）。
+//
+// 用「sid=0 + OPEN 标志」这一组合：控制流上原本只有 Ping/Pong，
+// 老 relay 读到不认识的标志只会 continue，于是退回单站点行为，
+// 不会误解成数据帧。relay 收到后会回一个 OPEN_OK，payload 是最终生效的站点名。
+func (m *Mux) Hello(site string) error {
+	if len(site) > 63 {
+		return errors.New("tunnel: 站点名过长（上限 63 字节）")
+	}
+	return m.sec.WriteFrame(Frame{StreamID: CtrlStreamID, Flags: FlagOpen, Payload: []byte(site)})
+}
 
 // IdleSince 返回「多久没有任何入向帧」。新连接用建立时间兜底，
 // 避免 LastRecv 还是 0 时被误判成万年无响应。
@@ -311,6 +334,11 @@ func (m *Mux) OpenWithID(id uint32, t Target, timeout time.Duration) (*Stream, e
 func (m *Mux) finishOpen(st *Stream, target Target, timeout time.Duration) (*Stream, error) {
 	payload, err := EncodeTargetProto(target)
 	if err != nil {
+		m.dropStream(st)
+		return nil, err
+	}
+	// 站点前缀只加在最外层，relay 剥掉后转发；不带站点时原样不动。
+	if payload, err = EncodeSiteTarget(m.site, payload); err != nil {
 		m.dropStream(st)
 		return nil, err
 	}
