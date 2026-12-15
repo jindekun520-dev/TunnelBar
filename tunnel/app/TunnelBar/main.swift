@@ -4310,17 +4310,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                                    user: u, pass: p, sites: sites)
         guard res.ok else { alert("创建失败", res.error ?? "未知错误"); return }
 
-        // 创建成功：显示账号密码，支持一键复制（发给同事首次登录）
-        let sitesDesc = sites.isEmpty ? "全部网络" : sites.map { siteDisplayName($0) }.joined(separator: "、")
+        // 创建成功：显示账号密码 + 可访问的网络（名称 / 地址端口），支持一键复制（发给同事首次登录）
+        let nets = networkLines(for: sites)
         let done = NSAlert()
         done.messageText = "已创建账号 \(u)"
-        done.informativeText = "把下面的账号密码发给同事，首次登录用：\n\n账号：\(u)\n密码：\(p)\n绑定网络：\(sitesDesc)"
-        done.addButton(withTitle: "复制账号密码")
+        done.informativeText = "把下面的信息发给同事，首次登录用：\n\n账号：\(u)\n密码：\(p)\n"
+            + (nets.isEmpty ? "可访问网络：全部" : "可访问网络：\n" + nets.joined(separator: "\n"))
+        done.addButton(withTitle: "复制账号密码和网络")
         done.addButton(withTitle: "关闭")
         if done.runModal() == .alertFirstButtonReturn {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString("账号：\(u)\n密码：\(p)", forType: .string)
-            appLog("已复制新建账号 \(u) 的账号密码")
+            NSPasteboard.general.setString(copyText(user: u, pass: p, sites: sites), forType: .string)
+            appLog("已复制新建账号 \(u) 的账号密码与网络信息")
         }
         refreshAccountClicked()
     }
@@ -4357,6 +4358,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                                    user: acc.user)
         if res.ok { refreshAccountClicked() }
         else { alert("删除失败", res.error ?? "未知错误") }
+    }
+
+    /// 把账号可访问的网络整理成「名称 · 地址端口」行。
+    /// sites 为空 = 全部网络（列出所有已配置环境）；否则按站点 ID 找对应环境。
+    private func networkLines(for sites: [String]) -> [String] {
+        if sites.isEmpty {
+            var seen: [String] = []
+            var lines: [String] = []
+            for p in cfg.sites {
+                let key = p.siteID + "|" + p.relay
+                if seen.contains(key) { continue }
+                seen.append(key)
+                lines.append("· \(p.name) — \(p.relay)")
+            }
+            return lines
+        }
+        return sites.map { id in
+            let name = siteDisplayName(id)
+            let relay = cfg.sites.first(where: { $0.siteID == id })?.relay ?? accountRelay
+            return "· \(name) — \(relay)"
+        }
+    }
+
+    /// 复制给同事的文本：账号、密码、可访问网络（名称 + 地址端口）。
+    private func copyText(user: String, pass: String, sites: [String]) -> String {
+        let lines = networkLines(for: sites)
+        var out = "账号：\(user)\n密码：\(pass)\n"
+        if lines.isEmpty {
+            out += "可访问网络：全部\n"
+        } else {
+            out += "可访问网络：\n" + lines.joined(separator: "\n") + "\n"
+        }
+        return out
     }
 
     /// 让用户勾选绑定网络（多选）。返回站点 ID 列表；空 = 全部网络。
