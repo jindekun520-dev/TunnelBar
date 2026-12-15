@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"tunnel/internal"
@@ -37,6 +38,13 @@ type statusPayload struct {
 	LastErrorAge int64  `json:"last_error_age_s,omitempty"`
 	FailCount    uint64 `json:"fail_count"`
 	OKCount      uint64 `json:"ok_count"`
+
+	// 账号认证状态：auth_required=true 表示 relay 要求账号认证但本机没配或已失效，
+	// Mac App 读到就弹登录框；auth_error 是最近一次认证失败原因。
+	AuthRequired bool   `json:"auth_required,omitempty"`
+	AuthUser     string `json:"auth_user,omitempty"`
+	AuthError    string `json:"auth_error,omitempty"`
+	AuthErrorAge int64  `json:"auth_error_age_s,omitempty"`
 
 	// TUN 全局直连模式的状态；未启用时省略。
 	Tun *tunPayload `json:"tun,omitempty"`
@@ -189,6 +197,15 @@ func serveStatus(t *tunnel, addr string, started time.Time, fwds []string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		alive, total, active, opened, tx, rx, resets, stalled := t.snapshot()
+		authErr, authAt := t.lastAuthErr()
+		authAge := int64(-1)
+		if authAt > 0 {
+			authAge = int64(time.Since(time.Unix(0, authAt)).Seconds())
+		}
+		lastErr := t.lastErrorMessage()
+		//  relay 要求认证（客户端没配凭据），或者认证明确失败，都标记需要登录。
+		authRequired := !t.needAuth() && strings.Contains(lastErr, "认证") ||
+			authErr != "" || lastErr == "relay 要求账号认证"
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(statusPayload{
@@ -212,6 +229,10 @@ func serveStatus(t *tunnel, addr string, started time.Time, fwds []string) {
 			LastErrorAge: t.lastErrorAge(),
 			FailCount:    t.failCount.Load(),
 			OKCount:      t.okCount.Load(),
+			AuthRequired: authRequired,
+			AuthUser:     t.authUser,
+			AuthError:    authErr,
+			AuthErrorAge: authAge,
 			Tun:          currentTun(),
 			Pool:         t.poolDetail(),
 		})

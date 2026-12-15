@@ -47,6 +47,11 @@ var (
 	// 站点判断在 relay 侧做，端口不变，不额外暴露任何公网端口。
 	site string
 
+	// 账号认证凭据。不提供命令行参数，只从环境变量读，避免 ps/shell 历史泄露密码。
+	// 由 Mac App 从系统钥匙串取出后注入子进程。
+	authUser string
+	authPass string
+
 	tunEnabled bool
 	hedgeOpen  bool
 	tunRoutes  string
@@ -71,6 +76,11 @@ func init() {
 	flag.StringVar(&site, "site", "", "站点名（relay 侧按它选 home）：留空=默认站点（家里），办公网填 office")
 	flag.BoolVar(&verbose, "v", false, "输出详细日志")
 
+	// 认证凭据只从环境变量读：TUNNEL_AUTH_USER / TUNNEL_AUTH_PASS。
+	// 显式不注册 -user/-pass 参数——那会让密码出现在 ps aux 与 shell 历史里。
+	authUser = os.Getenv("TUNNEL_AUTH_USER")
+	authPass = os.Getenv("TUNNEL_AUTH_PASS")
+
 	flag.BoolVar(&hedgeOpen, "hedge", false, "建流超时时并行发起第二条（需新版 relay，旧版 relay 会因流 ID 复用误杀，默认关闭）")
 	flag.BoolVar(&tunEnabled, "tun", false, "启用 TUN 全局直连模式（需要 root）：直接访问内网 IP，无需代理或端口转发")
 	flag.StringVar(&tunRoutes, "tun-routes", "10.0.0.0/24", "TUN 模式接管的路由段，逗号分隔，如 10.0.0.0/24,192.168.1.0/24")
@@ -84,6 +94,10 @@ type tunnel struct {
 	addr string
 	psk  []byte
 	size int
+	// 账号认证：任一为空则不认证（家里老部署走这条路）。
+	authUser string
+	authPass string
+	authSite string
 
 	mu    sync.RWMutex
 	muxes []*internal.Mux
@@ -94,6 +108,11 @@ type tunnel struct {
 	lastErrAt atomic.Int64 // Unix 纳秒
 	failCount atomic.Uint64
 	okCount   atomic.Uint64
+
+	// 认证错误：与隧道故障分开记。菜单栏读到它就弹登录框，
+	// 而不是让用户对着「连不上中继」猜密码是不是改了。
+	authErr   atomic.Value // string
+	authErrAt atomic.Int64
 
 	// lastKA 上次池连接心跳的时间，只在 maintain 协程里读写
 	lastKA time.Time
@@ -111,6 +130,29 @@ func newTunnel(addr string, psk []byte, size int) *tunnel {
 		size = 1
 	}
 	return &tunnel{addr: addr, psk: psk, size: size, suspect: make(map[*internal.Mux]time.Time)}
+}
+
+// needAuth 是否对 relay 做账号认证。
+// 只看账号名：配了账号但钥匙串里还没密码时也要发认证帧（空密码），
+// 这样 relay 会明确回「账号或密码错误」，Mac App 才能弹登录框；
+// 否则客户端不发帧、relay 只在超时后才断，用户看到的是「一直连接中」。
+// 完全没配账号的环境（家里老部署）authUser 为空，不发帧，行为不变。
+func (t *tunnel) needAuth() bool { return t.authUser != "" }
+
+func (t *tunnel) noteAuthErr(err error) {
+	t.authErr.Store(err.Error())
+	t.authErrAt.Store(time.Now().UnixNano())
+}
+
+func (t *tunnel) clearAuthErr() {
+	t.authErr.Store("")
+	t.authErrAt.Store(0)
+}
+
+func (t *tunnel) lastAuthErr() (string, int64) {
+	v := t.authErr.Load()
+	s, _ := v.(string)
+	return s, t.authErrAt.Load()
 }
 
 // markSuspect 把一条建流超时的池连接标记为「可疑」，暂时不再往上开新流。
@@ -147,8 +189,25 @@ func (t *tunnel) dialOne() (*internal.Mux, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 认证在 Mux 启动前做：这里独占 sec 的读写，不会和读帧协程抢。
+	if t.needAuth() {
+		if err := internal.ClientAuth(sec, t.authUser, t.authPass, t.authSite, dialTO); err != nil {
+			sec.Close()
+			if errors.Is(err, internal.ErrAuthBadCred) || errors.Is(err, internal.ErrAuthSiteDenied) ||
+				errors.Is(err, internal.ErrAuthRequired) || errors.Is(err, internal.ErrAuthBusy) {
+				t.noteAuthErr(err)
+				// 认证失败和隧道故障分开计数：这里也记一条 lastErr，
+				// 菜单栏的「连不上中继」提示就能显示真实原因而不是干等。
+				t.lastErr.Store("认证失败：" + err.Error())
+				t.lastErrAt.Store(time.Now().UnixNano())
+				t.failCount.Add(1)
+			}
+			return nil, err
+		}
+		t.clearAuthErr()
+	}
 	m := internal.NewMux(sec, nil)
-	m.SetSite(site)
+	m.SetSite(t.authSite)
 	return m, nil
 }
 
@@ -741,11 +800,23 @@ func main() {
 	if siteLabel == "" {
 		siteLabel = "默认"
 	}
-	log.Printf("[client] 协议 v%d 启动，relay=%s，池大小=%d，站点=%s",
-		internal.ProtocolVersion, relayAddr, poolSize, siteLabel)
+	authLabel := "仅 PSK"
+	if authUser != "" {
+		authLabel = "账号 " + authUser
+		if authPass == "" {
+			authLabel += "（缺密码，将以空密码尝试并提示重新登录）"
+		}
+	}
+	log.Printf("[client] 协议 v%d 启动，relay=%s，池大小=%d，站点=%s，认证=%s",
+		internal.ProtocolVersion, relayAddr, poolSize, siteLabel, authLabel)
 
 	startedAt := time.Now()
 	t := newTunnel(relayAddr, []byte(clientKey), poolSize)
+	// 无论是否启用认证，连接要去的站点都从这里传给 Mux；
+	// 启用认证时它同时作为「声明站点」发给 relay 校验账号权限。
+	t.authSite = site
+	t.authUser = authUser
+	t.authPass = authPass
 	go t.maintain()
 
 	specs, err := parseForwards(forwards)

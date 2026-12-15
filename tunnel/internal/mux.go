@@ -363,6 +363,14 @@ func (m *Mux) finishOpen(st *Stream, target Target, timeout time.Duration) (*Str
 				return st, nil
 			case f.Flags&FlagOpenErr != 0:
 				m.dropStream(st)
+				// relay 可能用 OPEN_ERR 回认证类错误（如站点越权），
+				// 把错误码还原成具体 error，让菜单栏能提示「账号无权访问该站点」。
+				if len(f.Payload) > 0 {
+					if ae := AuthCodeErr(f.Payload[0]); ae != nil &&
+						(ae == ErrAuthSiteDenied || ae == ErrAuthRequired) {
+						return nil, ae
+					}
+				}
 				return nil, ErrDialFailed
 			default:
 				// 理论上对端先回 OPEN_OK 才发数据；真提前到了就放回队首，

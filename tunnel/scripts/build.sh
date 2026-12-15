@@ -26,6 +26,10 @@ GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -
 echo "▸ client  → darwin/$(go env GOARCH)"
 GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/client ./cmd/client/
 
+echo "▸ authctl → linux/amd64（账号管理工具，随 relay 部署到 202）"
+GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/authctl.linux-amd64 ./cmd/authctl/
+GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/authctl ./cmd/authctl/
+
 # 本机联调用（同一台机器模拟三端）
 echo "▸ 本机测试版 relay/home → darwin/$(go env GOARCH)"
 GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/relay.local ./cmd/relay/

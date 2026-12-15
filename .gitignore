@@ -2,6 +2,12 @@
 /tunnel/bin/
 /tunnel/app/.build/
 /TunnelBar.app/
+# go build ./cmd/xxx 在源码根留下的默认产物（正式产物在 bin/）
+/tunnel/relay
+/tunnel/home
+/tunnel/client
+/tunnel/gateway
+/tunnel/authctl
 /legacy-v1/**/Contents/MacOS/
 /legacy-v1/**/Contents/Resources/*.bin
 

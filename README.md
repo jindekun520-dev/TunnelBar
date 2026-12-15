@@ -367,6 +367,7 @@ tunnelbar/
 | [docs/client.md](docs/client.md) | client 全部参数、TUN 模式、连接池读数、状态接口字段 |
 | [docs/gateway.md](docs/gateway.md) | Web 网关配置、子域/端口两种模式、密码体系、Guacamole 接入、网络唤醒 |
 | [docs/macos-app.md](docs/macos-app.md) | 菜单栏 App 用法、资产模型、网络唤醒、配置项、图标与打包 |
+| [docs/account-auth.md](docs/account-auth.md) | 客户端账号密码认证：把办公网分给同事，一人一号、绑定站点、账号管理 |
 | [docs/performance.md](docs/performance.md) | 从 340KB/s 到 1.67MB/s 的调优记录与实测数据 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 按现象排查：连不上 / 慢 / 登录进不去 / 证书 / 端口占用 |
 | [docs/security.md](docs/security.md) | 威胁模型、PSK 管理、公网暴露面、加固清单 |
@@ -376,7 +377,7 @@ tunnelbar/
 ## 安全须知
 
 - 传输加密 **AES-256-GCM**，密钥由 **HKDF-SHA256** 从 PSK 派生，**每条连接独立**；握手带随机 salt，跨连接不重用 nonce；重放帧直接丢弃。
-- **PSK 是唯一凭证**：拿到它既能用隧道，也能冒充你的 home。不要提交到仓库、不要写进共享文档、不要截图。
+- **PSK 是链路凭证**：拿到它既能连隧道，也能冒充你的 home。不要提交到仓库、不要写进共享文档、不要截图。给同事用时，在 relay 加 `-auth-file` 再开一层账号密码认证（一人一号、可绑站点、可撤销），同事不需要知道 PSK——见 [docs/account-auth.md](docs/account-auth.md)。
 - relay 不落地明文，只转发密文帧 —— 但它仍能观察流量特征（时间、大小、连接数）。
 - 网关把内网管理界面暴露到公网，**必须先改初始密码**，并尽量只对固定来源 IP 开放；Guacamole 的 `user-mapping.xml` 含内网账号密码（明文），注意文件权限与备份策略。
 - 建议给 home 侧限定可访问网段，并把 relay 的 7000/7100 只对必要来源开放。

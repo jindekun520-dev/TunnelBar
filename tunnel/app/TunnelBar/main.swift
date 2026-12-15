@@ -173,6 +173,34 @@ enum Keychain {
         ]
         SecItemDelete(q as CFDictionary)
     }
+
+    // MARK: 隧道登录凭据
+    //
+    // 按 relay+站点 区分，家里和办公网各存一套，互不覆盖。
+    // 密码只进钥匙串，绝不写进 config.json，也不进 client 命令行参数。
+
+    static func authAccount(relay: String, site: String) -> String {
+        "auth|\(relay)|\(site)"
+    }
+
+    static func saveAuth(relay: String, site: String, user: String, pass: String) {
+        // 用户名与密码打包存一条，避免两条 Keychain 记录不同步。
+        let blob = user + "\n" + pass
+        save(blob, account: authAccount(relay: relay, site: site))
+    }
+
+    static func loadAuth(relay: String, site: String) -> (user: String, pass: String)? {
+        guard let blob = load(account: authAccount(relay: relay, site: site)),
+              let nl = blob.firstIndex(of: "\n") else { return nil }
+        let user = String(blob[..<nl])
+        let pass = String(blob[blob.index(after: nl)...])
+        guard !user.isEmpty, !pass.isEmpty else { return nil }
+        return (user, pass)
+    }
+
+    static func deleteAuth(relay: String, site: String) {
+        delete(account: authAccount(relay: relay, site: site))
+    }
 }
 
 /// 一个「环境」= 一组互不干扰的隧道参数。
@@ -189,6 +217,9 @@ struct SiteProfile: Codable {
     var siteID: String = ""
     /// 该站点独立的预共享密钥；空 = 沿用全局 key
     var key: String = ""
+    /// 该站点登录用的账号；空 = 该站点不需要账号认证（如家里）。
+    /// 密码不写在这里，存在系统钥匙串，按 relay+站点名区分。
+    var authUser: String = ""
     /// 切换后 TUN 要接管的网段
     var tunRoutes: [String] = []
     /// 这个环境下的资产清单
@@ -198,6 +229,35 @@ struct SiteProfile: Codable {
 
     var displayTitle: String {
         note.isEmpty ? name : "\(name) — \(note)"
+    }
+
+    /// 成员初始化器（自定义 init(from:) 后 Swift 不再自动合成，补回来）
+    init(name: String, relay: String, siteID: String = "", key: String = "",
+         authUser: String = "", tunRoutes: [String] = [], assets: [Asset] = [], note: String = "") {
+        self.name = name
+        self.relay = relay
+        self.siteID = siteID
+        self.key = key
+        self.authUser = authUser
+        self.tunRoutes = tunRoutes
+        self.assets = assets
+        self.note = note
+    }
+
+    /// 手写解码：老配置里的环境没有 authUser 字段，直接合成解码会整份失败。
+    enum CodingKeys: String, CodingKey {
+        case name, relay, siteID, key, authUser, tunRoutes, assets, note
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        relay = try c.decode(String.self, forKey: .relay)
+        siteID = try c.decodeIfPresent(String.self, forKey: .siteID) ?? ""
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        authUser = try c.decodeIfPresent(String.self, forKey: .authUser) ?? ""
+        tunRoutes = try c.decodeIfPresent([String].self, forKey: .tunRoutes) ?? []
+        assets = try c.decodeIfPresent([Asset].self, forKey: .assets) ?? []
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 }
 
@@ -709,6 +769,11 @@ struct ClientStatus: Decodable {
     let lastErrorAge: Int64?
     let failCount: UInt64?
     let okCount: UInt64?
+    /// relay 要求账号认证的状态；App 读到认证失败就提示重新登录。
+    let authRequired: Bool?
+    let authUser: String?
+    let authError: String?
+    let authErrorAge: Int64?
     let tun: TunStatus?
     let pool: [PoolConn]?
 
@@ -779,6 +844,10 @@ struct ClientStatus: Decodable {
         case lastErrorAge = "last_error_age_s"
         case failCount = "fail_count"
         case okCount = "ok_count"
+        case authRequired = "auth_required"
+        case authUser = "auth_user"
+        case authError = "auth_error"
+        case authErrorAge = "auth_error_age_s"
         case tun
         case pool
     }
@@ -1164,13 +1233,17 @@ final class Runner {
         let log: URL
         /// 是否需要 root 运行（TUN 模式要建虚拟网卡、改路由表）
         var sudo: Bool = false
+        /// 额外环境变量。账号密码从这里传给 client，绝不进命令行参数（ps 可见）。
+        var env: [String: String] = [:]
 
-        init(name: String, exe: String, args: [String], log: URL, sudo: Bool = false) {
+        init(name: String, exe: String, args: [String], log: URL, sudo: Bool = false,
+             env: [String: String] = [:]) {
             self.name = name
             self.exe = exe
             self.args = args
             self.log = log
             self.sudo = sudo
+            self.env = env
         }
     }
 
@@ -1211,6 +1284,8 @@ final class Runner {
 
                 var env = ProcessInfo.processInfo.environment
                 env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+                // 注入每条 spec 自己的环境变量（账号凭据走这里，不进命令行）。
+                for (k, v) in spec.env { env[k] = v }
                 proc.environment = env
 
                 if !FileManager.default.fileExists(atPath: spec.log.path) {
@@ -1386,6 +1461,19 @@ func makeProductionSpec(_ cfg: Config, tun: Bool) -> Runner.Spec {
     if tun {
         args += ["-tun", "-tun-routes", cfg.tunRoutes.joined(separator: ","), "-tun-mtu", "\(cfg.tunMTU)"]
     }
+    // 账号凭据只从钥匙串读、只经环境变量注入 client；不写配置、不进命令行。
+    // 环境没配账号时留空——client 就不认证，家里那套照常工作。
+    var extraEnv: [String: String] = [:]
+    if let p = cfg.activeSiteProfile, !p.authUser.isEmpty {
+        if let cred = Keychain.loadAuth(relay: p.relay, site: p.siteID) {
+            extraEnv["TUNNEL_AUTH_USER"] = cred.user
+            extraEnv["TUNNEL_AUTH_PASS"] = cred.pass
+        } else if !p.authUser.isEmpty {
+            // 配了账号但钥匙串没有密码（新同事首次运行）：也把账号名传过去，
+            // client 会以空密码发认证，relay 回「账号或密码错误」，App 据此弹登录框。
+            extraEnv["TUNNEL_AUTH_USER"] = p.authUser
+        }
+    }
     return Runner.Spec(
         name: "client",
         // TUN 模式必须以 root 运行，而 sudoers 里配的是无空格包装脚本；
@@ -1393,7 +1481,8 @@ func makeProductionSpec(_ cfg: Config, tun: Bool) -> Runner.Spec {
         exe: tun ? "/usr/local/bin/tunnelbar-client" : clientBinaryPath(),
         args: args,
         log: Paths.logs.appendingPathComponent("client.log"),
-        sudo: tun
+        sudo: tun,
+        env: extraEnv
     )
 }
 
@@ -1616,6 +1705,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let configItem = NSMenuItem(title: "打开配置", action: #selector(openConfig), keyEquivalent: ",")
     private let reloadItem = NSMenuItem(title: "重新加载配置", action: #selector(reloadConfig), keyEquivalent: "r")
     private let loginItem = NSMenuItem(title: "开机自启", action: #selector(toggleLogin), keyEquivalent: "")
+    /// 隧道账号：显示当前环境的登录账号，点开登录/登出。
+    private let accountItem = NSMenuItem(title: "账号", action: #selector(showAccountMenu), keyEquivalent: "")
     private let copySocksItem = NSMenuItem(title: "复制 SOCKS 地址", action: #selector(copySocks), keyEquivalent: "c")
     /// 这两项点完菜单不该收起（一个是开关，一个可能想复制几次），所以用可点击行渲染
     private var loginRow: MenuClickRow?
@@ -1738,6 +1829,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         logItem.image = menuIcon("doc.text.magnifyingglass")
         configItem.image = menuIcon("slider.horizontal.3")
         copySocksItem.image = menuIcon("doc.on.doc")
+        accountItem.image = menuIcon("person.badge.key")
         reloadItem.image = menuIcon("arrow.clockwise")
         resourcesItem.image = menuIcon("square.grid.2x2")
         forwardsItem.image = menuIcon("arrow.left.arrow.right")
@@ -1751,6 +1843,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configItem.target = self
         reloadItem.target = self
         loginItem.target = self
+        accountItem.target = self
         copySocksItem.target = self
         tunItem.target = self
         tunItem.action = #selector(toggleTun)
@@ -1798,6 +1891,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 环境切换放最上面：换内网是「开关」级别的操作，不该埋在工具区
         siteItem.submenu = NSMenu()
         menu.addItem(siteItem)
+        menu.addItem(accountItem)
         menu.addItem(resourcesItem)
         menu.addItem(forwardsItem)
         menu.addItem(poolItem)
@@ -2470,7 +2564,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         sub.addItem(.separator())
-        let hint = NSMenuItem(title: active.map { "当前连到：\($0.relay)\($0.siteID.isEmpty ? "" : " · 站点 \($0.siteID)")" } ?? "",
+        let authTag = active.map { p in
+            p.authUser.isEmpty ? "" : " · 账号 \(Keychain.loadAuth(relay: p.relay, site: p.siteID)?.user ?? p.authUser)"
+        } ?? ""
+        let hint = NSMenuItem(title: active.map { "当前连到：\($0.relay)\($0.siteID.isEmpty ? "" : " · 站点 \($0.siteID)")\(authTag)" } ?? "",
                               action: nil, keyEquivalent: "")
         hint.isEnabled = false
         sub.addItem(hint)
@@ -3474,6 +3571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let port = labMode ? cfg.labStatusPort : cfg.statusPort
         let st = fetchStatus(port: port)
         status = st
+        // 认证失败（密码改了/账号被删/站点越权）主动提示重登，别让用户干猜。
+        if let st, !labMode { maybePromptRelogin(st) }
 
         if let st {
             if st.ready {
@@ -3506,6 +3605,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let age = st.lastErrorAge ?? -1
         let when = age >= 0 ? "（\(age)s 前）" : ""
 
+        // 账号认证类错误优先：这是「能连上中继但身份没过」，跟隧道故障完全不同
+        if let ae = st.authError, !ae.isEmpty {
+            return "账号认证失败\(when)：\(ae)（点菜单「账号」重新登录）"
+        }
+        if raw.contains("认证") || raw.contains("auth") {
+            return "需要账号认证\(when)：relay 要求登录，点菜单「账号」输入密码"
+        }
         if raw.contains("hello") || raw.contains("i/o timeout") {
             return "中继无 v2 握手响应\(when)：服务端大概率仍是 v1，需先升级 relay"
         }
@@ -3739,6 +3845,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshTunItem()
         labItem.title = labMode ? "停止本机自测" : "启动本机自测（本机起 relay+home+站点）"
         loginRow?.setSymbol(loginRowSymbol())
+        refreshAccountItem()
+    }
+
+    /// 账号菜单标题：显示当前环境绑定的账号与登录状态。
+    /// 没有配账号的环境（家里）显示「无需登录」，不打扰。
+    private func refreshAccountItem() {
+        guard let p = cfg.activeSiteProfile, !p.authUser.isEmpty else {
+            accountItem.title = "账号 · 当前环境无需登录"
+            return
+        }
+        if let cred = Keychain.loadAuth(relay: p.relay, site: p.siteID), !cred.pass.isEmpty {
+            let err = status?.authError ?? ""
+            accountItem.title = err.isEmpty
+                ? "账号 · \(cred.user)（已登录）"
+                : "账号 · \(cred.user)（登录失效，点此重登）"
+        } else {
+            accountItem.title = "账号 · 未登录（点此登录 \(p.authUser)）"
+        }
+    }
+
+    /// 点「账号」：菜单先收起再弹面板，避免和菜单 tracking loop 打架。
+    @objc private func showAccountMenu() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.presentAccountDialog()
+        }
+    }
+
+    /// 登录/登出面板。当前环境没配账号 → 提示怎么配；配了 → 输入账号密码存钥匙串。
+    private func presentAccountDialog() {
+        guard let p = cfg.activeSiteProfile else { return }
+        let current = Keychain.loadAuth(relay: p.relay, site: p.siteID)
+
+        let a = NSAlert()
+        a.messageText = "登录 \(p.name)"
+        if p.authUser.isEmpty {
+            a.informativeText = "该环境还没登录过。输入管理员分配给你的账号密码；\n凭据只存在系统钥匙串，不写进配置文件。家里隧道可忽略此项。"
+        } else {
+            a.informativeText = "账号密码只存在系统钥匙串，用于向中继证明身份；同事一人一号。"
+        }
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 58))
+        let userField = NSTextField(frame: NSRect(x: 0, y: 29, width: 300, height: 22))
+        userField.placeholderString = "账号"
+        userField.stringValue = current?.user ?? p.authUser
+        let passField = NSSecureTextField(frame: NSRect(x: 0, y: 3, width: 300, height: 22))
+        passField.placeholderString = "密码"
+        box.addSubview(userField)
+        box.addSubview(passField)
+        a.accessoryView = box
+
+        a.addButton(withTitle: "登录")
+        if current != nil { a.addButton(withTitle: "退出登录") }
+        a.addButton(withTitle: "取消")
+        let r = a.runModal()
+        // alertFirstButton=登录；第二个在已登录时是登出，否则是取消
+        if r == .alertFirstButtonReturn {
+            let u = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pw = passField.stringValue
+            guard !u.isEmpty, !pw.isEmpty else {
+                alert("信息不全", "账号和密码都要填。")
+                return
+            }
+            Keychain.saveAuth(relay: p.relay, site: p.siteID, user: u, pass: pw)
+            // 账号名写回配置，下次弹窗默认带出来；不存密码。
+            if let idx = cfg.sites.firstIndex(where: { $0.name == p.name }) {
+                cfg.sites[idx].authUser = u
+                cfg.save()
+            }
+            appLog("已保存隧道账号 \(u)（环境 \(p.name)）")
+            refreshAccountItem()
+            if runner.running {
+                restartClient(reason: "切换账号后重连")
+            } else {
+                toggle()
+            }
+        } else if r == .alertSecondButtonReturn && current != nil {
+            Keychain.deleteAuth(relay: p.relay, site: p.siteID)
+            appLog("已退出账号（环境 \(p.name)）")
+            refreshAccountItem()
+            if runner.running { restartClient(reason: "退出账号后断开重连") }
+        }
+    }
+
+    /// 认证失败时由 tick 触发：提示重登，避免用户对着「连不上中继」猜原因。
+    private var lastAuthPromptAt: Date?
+    private func maybePromptRelogin(_ st: ClientStatus) {
+        guard let err = st.authError, !err.isEmpty else { return }
+        // 同一轮失败只提示一次，别每 tick 都弹窗
+        if let at = lastAuthPromptAt, Date().timeIntervalSince(at) < 30 { return }
+        lastAuthPromptAt = Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self else { return }
+            let a = NSAlert()
+            a.messageText = "隧道登录失败"
+            a.informativeText = "\(err)\n\n请在菜单「账号」里重新输入密码（同事账号由管理员在 relay 上开通）。"
+            a.addButton(withTitle: "重新登录")
+            a.addButton(withTitle: "稍后")
+            if a.runModal() == .alertFirstButtonReturn {
+                self.presentAccountDialog()
+            }
+        }
     }
 
     /// 菜单栏图标。

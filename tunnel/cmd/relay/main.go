@@ -29,6 +29,8 @@ var (
 	statusAddr  string
 	verbose     bool
 	homeTimeout time.Duration
+	authFile    string
+	authDB      *internal.AuthDB
 )
 
 // helloTimeout 是「握手完等 home 报站点名」的上限。
@@ -42,6 +44,8 @@ func init() {
 	flag.StringVar(&statusAddr, "status", "", "状态 HTTP 监听地址，如 127.0.0.1:9911（留空则不启用）")
 	flag.BoolVar(&verbose, "v", false, "输出详细日志")
 	flag.DurationVar(&homeTimeout, "home-timeout", 90*time.Second, "home 无响应多久判定掉线")
+	// 账号认证。留空 = 完全关闭，行为与改造前一致（家里那台老部署不用动）。
+	flag.StringVar(&authFile, "auth-file", "", "客户端账号库 JSON 路径（留空则不要求认证）")
 }
 
 // route 描述一条「relay 流 ID → 目标客户端流」的映射。
@@ -61,6 +65,10 @@ type clientSess struct {
 	bySID  map[uint32]uint32 // clientSID -> relayRID
 	id     uint64
 	closed bool
+	// 认证通过后绑定的站点与账号。authSite 非空时，本连接只能建到该站点的流；
+	// 未启用认证（老部署）时为空，行为与从前完全一致。
+	authSite string
+	authUser string
 }
 
 type homeConn struct {
@@ -307,12 +315,42 @@ func (r *relay) handleClientConn(c net.Conn) {
 		log.Printf("[relay] client 握手失败(%s): %v", c.RemoteAddr(), err)
 		return
 	}
-	sess := &clientSess{sec: sec, bySID: make(map[uint32]uint32), id: uint64(time.Now().UnixNano())}
+
+	// 账号认证（可选）：只在配置了 -auth-file 时要求。认证在 Mux 启动前完成，
+	// 家里那套没配账号文件的部署走不到这里，行为一字不变。
+	var authSite, authUser string
+	if authDB != nil {
+		ip := c.RemoteAddr().String()
+		if i := strings.LastIndexByte(ip, ':'); i > 0 {
+			ip = ip[:i] // 限流按 IP，不带端口，否则换端口就能绕过
+		}
+		authSite, err = internal.ServerAuth(sec, func(u, p, s string) byte {
+			code := authDB.Check(u, p, s, ip)
+			if code == 0 {
+				authUser = strings.ToLower(strings.TrimSpace(u))
+			}
+			return code
+		}, 10*time.Second)
+		if err != nil {
+			log.Printf("[relay] client 认证失败(%s): %v", c.RemoteAddr(), err)
+			sec.Close()
+			return
+		}
+	}
+
+	sess := &clientSess{
+		sec: sec, bySID: make(map[uint32]uint32), id: uint64(time.Now().UnixNano()),
+		authSite: authSite, authUser: authUser,
+	}
 	r.clientsMu.Lock()
 	r.clients[sess] = struct{}{}
 	r.clientsMu.Unlock()
 	r.totalConn.Add(1)
-	log.Printf("[relay] client 已接入 %s", c.RemoteAddr())
+	if authUser != "" {
+		log.Printf("[relay] client 已接入 %s · 账号 %s · 站点 %s", c.RemoteAddr(), authUser, blankSite(authSite))
+	} else {
+		log.Printf("[relay] client 已接入 %s", c.RemoteAddr())
+	}
 
 	r.clientReadLoop(sess)
 
@@ -349,6 +387,23 @@ func (r *relay) clientReadLoop(sess *clientSess) {
 				continue
 			}
 			site = normalizeSite(site)
+			// 已认证的客户端只能访问它认证时声明的站点。客户端本地改 -site 没用：
+			// 连接级绑定在这里强制覆盖，越权直接拒绝而不静默改道。
+			if sess.authSite != "" {
+				want := normalizeSite(sess.authSite)
+				if site != want {
+					if verbose {
+						log.Printf("[relay] 账号 %s 越权访问站点 %s（已绑定 %s），拒绝", sess.authUser, site, want)
+					}
+					_ = sess.sec.WriteFrame(internal.Frame{
+						StreamID: f.StreamID,
+						Flags:    internal.FlagOpenErr,
+						Payload:  []byte{internal.AuthErrSiteDenied},
+					})
+					continue
+				}
+				site = want
+			}
 			if verbose {
 				log.Printf("[relay] 建流 site=%s payload=%x", site, target)
 			}
@@ -602,11 +657,12 @@ func (r *relay) serveStatus() {
 			HomeGen    uint64              `json:"home_gen"`
 			HomeSince  int64               `json:"home_since_unix"`
 			Sites      map[string]siteSnap `json:"sites"`
-			Clients    int    `json:"clients"`
-			ActiveFlow int64  `json:"active_flows"`
-			TotalConns uint64 `json:"total_clients"`
-			TotalHomes uint64 `json:"total_home_connects"`
-			Version    int    `json:"protocol"`
+			Clients    int                 `json:"clients"`
+			ActiveFlow int64               `json:"active_flows"`
+			TotalConns uint64              `json:"total_clients"`
+			TotalHomes uint64              `json:"total_home_connects"`
+			Version    int                 `json:"protocol"`
+			AuthOn     bool                `json:"auth_enabled"`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(snapshot{
@@ -619,6 +675,7 @@ func (r *relay) serveStatus() {
 			TotalConns: r.totalConn.Load(),
 			TotalHomes: r.totalHome.Load(),
 			Version:    internal.ProtocolVersion,
+			AuthOn:     authDB != nil,
 		})
 	})
 	go func() {
@@ -634,10 +691,27 @@ func listenAddr(port int) string {
 	return net.JoinHostPort("", strconv.Itoa(port))
 }
 
+func blankSite(s string) string {
+	if s == "" {
+		return "默认"
+	}
+	return s
+}
+
 func main() {
 	flag.Parse()
 	if key == "" {
 		log.Fatal("[relay] 必须通过 -key 指定预共享密钥")
+	}
+	if authFile != "" {
+		db, err := internal.NewAuthDB(authFile)
+		if err != nil {
+			log.Fatalf("[relay] 加载账号文件失败: %v", err)
+		}
+		authDB = db
+		log.Printf("[relay] 客户端账号认证已启用，账号文件 %s（热重载）", authFile)
+	} else {
+		log.Printf("[relay] 未启用账号认证（仅 PSK），如需给同事使用请配 -auth-file")
 	}
 	log.Printf("[relay] 协议 v%d 启动 (home=:%d client=:%d)", internal.ProtocolVersion, homePort, clientPort)
 	rl.serveStatus()
