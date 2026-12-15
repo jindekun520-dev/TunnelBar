@@ -9,6 +9,7 @@
 // 编译：swiftc -O -swift-version 5 main.swift -o TunnelBar
 import AppKit
 import Foundation
+import ObjectiveC
 import Security
 
 // MARK: - 路径与配置
@@ -4254,17 +4255,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         else { alert("刷新失败", res.error ?? "未知错误") }
     }
 
-    @objc private func addAccountClicked() {
-        guard let cred = adminCredential() else { return }
-        guard let u = promptText(title: "新建账号", message: "输入账号名（英文/数字，唯一）。"), !u.isEmpty else { return }
-        guard let p = promptText(title: "初始密码", message: "至少 8 位，交给同事首次登录使用。", secure: true), p.count >= 8 else {
-            alert("密码太短", "密码至少 8 位。"); return
+    /// 生成随机初始密码：12 位，大小写字母 + 数字，去掉易混淆字符。
+    private func randomPassword(length: Int = 12) -> String {
+        let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+        var out = ""
+        for _ in 0..<length {
+            out.append(chars[Int.random(in: 0..<chars.count)])
         }
+        return out
+    }
+
+    @objc private func addAccountClicked() {
+        guard let cred = adminCredential() else { return}
+
+        // 一个弹窗里完成：账号名 + 初始密码（带「随机」按钮，点了立刻填入）
+        let a = NSAlert()
+        a.messageText = "新建账号"
+        a.informativeText = "输入账号名和初始密码（至少 8 位）。密码可点右侧「随机」自动生成。"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 62))
+        let userField = NSTextField(frame: NSRect(x: 0, y: 36, width: 320, height: 22))
+        userField.placeholderString = "账号名（英文/数字，唯一）"
+        // 管理员建号场景用明文显示：随机生成后能直接看到并复制给同事
+        let passField = NSTextField(frame: NSRect(x: 0, y: 8, width: 254, height: 22))
+        passField.placeholderString = "初始密码（至少 8 位）"
+        let randBtn = NSButton(frame: NSRect(x: 258, y: 7, width: 62, height: 24))
+        randBtn.title = "随机"
+        randBtn.bezelStyle = .rounded
+        // 按钮点下去只填密码，不关弹窗：用一个自定义 target/action，需要持有上下文。
+        // 这里用闭包封装一个小的目标对象（挂在关联对象上，跟随 alert 生命周期）。
+        final class RandTarget: NSObject {
+            weak var field: NSTextField?
+            var gen: (() -> String)?
+            @objc func clicked() { field?.stringValue = gen?() ?? "" }
+        }
+        let randTarget = RandTarget()
+        randTarget.field = passField
+        randTarget.gen = { [weak self] in self?.randomPassword() ?? "" }
+        randBtn.target = randTarget
+        randBtn.action = #selector(RandTarget.clicked)
+        objc_setAssociatedObject(a, "randTarget", randTarget, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        box.addSubview(userField); box.addSubview(passField); box.addSubview(randBtn)
+        a.accessoryView = box
+        a.addButton(withTitle: "下一步")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+
+        let u = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = passField.stringValue
+        guard !u.isEmpty else { alert("信息不全", "账号名不能为空。"); return }
+        guard p.count >= 8 else { alert("密码太短", "密码至少 8 位。"); return }
+
         let sites = pickSitesForAccount()
         let res = AccountAPI.admin("add", relay: cred.relay, key: cred.key, adminPass: cred.pass,
                                    user: u, pass: p, sites: sites)
-        if res.ok { alert("已创建", "账号 \(u) 已创建，绑定网络：\(sites.map { siteDisplayName($0) }.joined(separator: "、"))（空=全部）。"); refreshAccountClicked() }
-        else { alert("创建失败", res.error ?? "未知错误") }
+        guard res.ok else { alert("创建失败", res.error ?? "未知错误"); return }
+
+        // 创建成功：显示账号密码，支持一键复制（发给同事首次登录）
+        let sitesDesc = sites.isEmpty ? "全部网络" : sites.map { siteDisplayName($0) }.joined(separator: "、")
+        let done = NSAlert()
+        done.messageText = "已创建账号 \(u)"
+        done.informativeText = "把下面的账号密码发给同事，首次登录用：\n\n账号：\(u)\n密码：\(p)\n绑定网络：\(sitesDesc)"
+        done.addButton(withTitle: "复制账号密码")
+        done.addButton(withTitle: "关闭")
+        if done.runModal() == .alertFirstButtonReturn {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("账号：\(u)\n密码：\(p)", forType: .string)
+            appLog("已复制新建账号 \(u) 的账号密码")
+        }
+        refreshAccountClicked()
     }
 
     @objc private func changePassClicked() {
