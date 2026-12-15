@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -208,16 +207,5 @@ func Wake(mac net.HardwareAddr, broadcast []string, port int) (int, []string, er
 	return sent, used, nil
 }
 
-// enableBroadcast 给 UDP socket 打开 SO_BROADCAST。
-//
-// Go 的 net 包在多数平台已经替我们开了，但这是**实现细节**，不是契约；
-// 万一哪天没开，sendto 会直接 EACCES，现象是「静默失败」——所以这里自己来。
-func enableBroadcast(c *net.UDPConn) {
-	rc, err := c.SyscallConn()
-	if err != nil {
-		return
-	}
-	_ = rc.Control(func(fd uintptr) {
-		_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1)
-	})
-}
+// enableBroadcast 的实现按平台拆分（wol_broadcast_unix.go / wol_broadcast_windows.go）。
+// 目的：cmd/client 交叉编译到 Windows 时不必带上 Linux 专用的 syscall 代码。

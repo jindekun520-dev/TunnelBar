@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.8.1 — Mac 启动台快捷方式 + Windows 托盘客户端
+
+隧道转发客户端此前只有 Mac 能用，这版把两端都补齐：
+
+- **Mac 启动台**：主程序是 `LSUIElement=true` 的纯菜单栏 App，macOS 不允许它出现在启动台。新增同图标的启动器 App「私有隧道」（`app/build-launcher.sh` 可复现），点击后拉起主程序；已在运行则只激活、不开第二个实例。图标 md5 与主 App 完全一致。
+- **Windows 托盘客户端**：`app/win/` 独立模块（systray + x/sys），右下角蓝色盾牌图标与 Mac 同款；右键菜单切家里/办公网、看状态、看日志、开机自启、退出。内置 `client.exe`，切站点即换 `-site` 参数重启子进程。托盘为 GUI 子系统（双击不弹黑框），零外部 DLL 依赖，解压即用。
+- 图标同源：`make_windows_icon.py` 复用 Mac 图标的绘制函数生成 6 尺寸 `.ico`，`go:embed` 编进托盘 exe，像素级一致。
+- 交叉编译修复：`internal/wol.go` 的 Linux 专用 `syscall.SetsockoptInt` 拆成 `_unix`/`_windows` 两个平台文件，client 才能无 CGO 编译到 Windows（WOL 本来只有 home 端用）。
+- 打包脚本 `app/win/build-windows.sh`：产出 `私有隧道-Windows-x64-v<版本>.zip`（UTF-8 文件名，Windows 不乱码）。使用说明见 `docs/windows-client.md`。
+
+已知限制：Windows exe 文件本身在资源管理器里显示系统默认图标（无风资源注入工具）；托盘与菜单图标正确。需要的话可在 Windows 上用 Resource Hacker 换。
+
+
 ## 2.8.0 — 一个 relay 挂多个内网，菜单里「拨号」切换
 
 原来 relay 只有一个 home 槽位，只能连一个内网。现在协议层加了**站点**概念：home 连上 relay 时报一个站点名，client 建流时带站点名，relay 按站点把流转给对应的 home。**公网端口仍是 7000/7100 这一对，不新增任何暴露面。**

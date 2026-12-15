@@ -29,3 +29,6 @@ configs/mac-client.conf
 
 # ---- legacy-v1 只保留 fyne 源码，App 包体（含二进制与字体）不入库 ----
 /legacy-v1/TunnelClient.app/
+
+# ---- Windows 托盘客户端构建产物（含二进制与 PSK，不入仓库）----
+/tunnel/app/win/dist/
