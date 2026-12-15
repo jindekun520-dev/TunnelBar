@@ -3647,6 +3647,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             appLog("TUN 已开启但缺少 sudo 规则，本次以普通模式启动")
             useTun = false
         }
+        // TUN 经 sudo 启动会清环境：若规则没保留认证变量且当前要带账号，退回普通模式
+        // （凭据进不去等于登不上，不如不用 TUN 连得通）。
+        if useTun && !(cfg.activeSiteProfile?.authUser ?? "").isEmpty && !sudoRuleKeepsAuthEnv() {
+            appLog("TUN 规则未保留认证凭据环境变量，本次以普通模式启动（登录仍生效）")
+            useTun = false
+        }
         labMode = false
         runner.start(specs: [makeProductionSpec(cfg, tun: useTun)], mode: "prod", stagger: 0)
         appLog("启动生产模式：relay=\(cfg.relay) socks=\(cfg.socksPort) status=\(cfg.statusPort)")
@@ -3996,11 +4002,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         return cfg.sites.first?.relay ?? cfg.relay
     }
 
-    /// 已知的站点 ID（网络）：从环境配置里取；至少给一对默认（home / 默认站点）。
+    /// 已知的站点 ID（网络）：从环境配置里取（含空字符串=默认站点）。
+    /// 全权限账号登录时用它列出可选的网络；不凭空造出 relay 上不存在的站点。
     private var knownSiteIDs: [String] {
-        var ids = cfg.sites.map { $0.siteID }.filter { !$0.isEmpty }
-        if !ids.contains("home") { ids.insert("home", at: 0) }
-        if !ids.contains("office") { ids.append("office") }
+        var ids: [String] = []
+        for s in cfg.sites where !ids.contains(s.siteID) {
+            ids.append(s.siteID)
+        }
         return ids
     }
 
@@ -4075,9 +4083,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         cfg.loggedInUser = login.user
         cfg.authorizedSites = login.sites ?? []
         if cfg.adminRelay.isEmpty { cfg.adminRelay = relay }
-        cfg.save()
+        // 把凭据同步到每个已配置环境（同一账号，按站点分别校验）：
+        // 这样切到哪个环境 client 都能带上账号，不会一换环境就“认证失败”。
+        for i in cfg.sites.indices where cfg.sites[i].relay == relay {
+            cfg.sites[i].authUser = login.user
+            Keychain.saveAuth(relay: cfg.sites[i].relay, site: cfg.sites[i].siteID,
+                              user: login.user, pass: pass)
+        }
+        // 兼容：默认站点（siteID 为空）也存一份成 (relay, "")
         Keychain.saveAuth(relay: relay, site: "", user: login.user, pass: pass)
-        appLog("登录成功 \(login.user)，授权网络 \(login.sites?.joined(separator: ",") ?? "全部")")
+        if !cfg.sites.contains(where: { $0.name == cfg.activeSite }) {
+            cfg.activeSite = cfg.sites.first?.name ?? cfg.activeSite
+        }
+        cfg.save()
+        appLog("登录成功 \(login.user)，授权网络 \(login.sites?.joined(separator: ",") ?? "全部")，已为 \(cfg.sites.count) 个环境写入凭据")
         refreshAccountItem()
 
         // 展示有权限的网络，让用户点一个连上
@@ -4450,7 +4469,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     /// 返回 false 表示用户取消了授权，或写入后仍不生效。
     private func ensureSudoersRule() -> Bool {
         let wrapper = sudoWrapperShellPath()
-        if sudoRuleInstalled(client: wrapper) { return true }
+        if sudoRuleInstalled(client: wrapper) && sudoRuleKeepsAuthEnv() { return true }
+        if sudoRuleInstalled(client: wrapper) && !sudoRuleKeepsAuthEnv() {
+            // 规则在但没保留认证凭据（TUN 下账号登不上）——要重写补 env_keep
+            appLog("sudo 规则缺少环境变量保留，准备重写")
+        }
 
         // 写成独立脚本再交给 osascript 执行，避免多层引号转义出错。
         let script = """
@@ -4463,7 +4486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         WRAPPER
         chown root:wheel \(wrapper)
         chmod 755 \(wrapper)
-        printf 'ALL ALL=(root) NOPASSWD: \(wrapper)\\n' > /etc/sudoers.d/tunnelbar
+        printf 'Defaults env_keep += "TUNNEL_AUTH_USER TUNNEL_AUTH_PASS"\\nALL ALL=(root) NOPASSWD: \(wrapper)\\n' > /etc/sudoers.d/tunnelbar
         chown root:wheel /etc/sudoers.d/tunnelbar
         chmod 440 /etc/sudoers.d/tunnelbar
         /usr/sbin/visudo -cf /etc/sudoers.d/tunnelbar
@@ -4521,6 +4544,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return false
         }
         return p.terminationStatus == 0
+    }
+
+    /// 现有 sudo 规则是否保留了认证凭据环境变量（TUN 模式经 sudo 启动会清环境）。
+    /// sudo -l 的输出会把生效的 env_keep 打印出来；没有这两个变量时，需要重写规则。
+    private func sudoRuleKeepsAuthEnv() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        // 不带命令参数：sudo -l 才会把生效的 Defaults（env_keep）一并打印出来，
+        // 带上具体命令时只列授权行，看不到 env_keep。
+        p.arguments = ["-n", "-l"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do {
+            try p.run()
+        } catch {
+            return false
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while p.isRunning, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if p.isRunning { kill(p.processIdentifier, SIGKILL); return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        return text.contains("TUNNEL_AUTH_USER") && text.contains("TUNNEL_AUTH_PASS")
     }
 
     /// 以管理员权限执行一段 shell，会弹出系统授权框。
