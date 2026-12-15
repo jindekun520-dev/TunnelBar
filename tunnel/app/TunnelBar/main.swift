@@ -1861,9 +1861,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
 
         if cfg.autoConnect {
-            // 稍等一拍，让菜单先画出来
+            // 稍等一拍，让菜单先画出来。
+            // 未登录时不自动连隧道——先弹登录向导，登录并选了网络后再建隧道。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                self?.startProduction()
+                guard let self else { return }
+                if self.cfg.loggedInUser.isEmpty {
+                    appLog("未登录，跳过自动连接（等登录后再建隧道）")
+                    return
+                }
+                self.startProduction()
             }
         }
 
@@ -1887,6 +1893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             src.setEventHandler { [weak self] in
                 appLog("收到信号 \(sig)，收尾退出")
                 self?.runner.stop()
+                self?.clearLoginState()
                 exit(0)
             }
             src.resume()
@@ -1897,6 +1904,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         runner.stop()
+        // 兜底：系统终止/菜单退出都要清登录态（quit() 里已清过，幂等）
+        clearLoginState()
     }
 
     // MARK: 菜单构建
@@ -4748,8 +4757,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         return true
     }
 
+    /// 退出 App 时清掉登录态：下次打开必须重新输入账号密码（而不是自动恢复会话）。
+    /// 清三处：配置里的账号字段、各环境的 authUser、钥匙串里的授权密码。
+    private func clearLoginState() {
+        let hadLogin = !cfg.loggedInUser.isEmpty
+        cfg.loggedInUser = ""
+        cfg.authorizedSites = []
+        for i in cfg.sites.indices {
+            cfg.sites[i].authUser = ""
+            Keychain.deleteAuth(relay: cfg.sites[i].relay, site: cfg.sites[i].siteID)
+        }
+        // 登录成功时默认站点还会额外存一条 (relay, "") 的凭据，一并清掉
+        Keychain.deleteAuth(relay: accountRelay, site: "")
+        if cfg.adminRelay.isEmpty == false { Keychain.deleteAuth(relay: cfg.adminRelay, site: "") }
+        cfg.save()
+        if hadLogin { appLog("退出 App：已清除登录态，下次打开需重新登录") }
+    }
+
     @objc private func quit() {
         runner.stop()
+        clearLoginState()
         NSApp.terminate(nil)
     }
 
