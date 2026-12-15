@@ -8,6 +8,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"log"
@@ -30,6 +31,7 @@ var (
 	verbose     bool
 	homeTimeout time.Duration
 	authFile    string
+	adminPass   string
 	authDB      *internal.AuthDB
 )
 
@@ -46,6 +48,8 @@ func init() {
 	flag.DurationVar(&homeTimeout, "home-timeout", 90*time.Second, "home 无响应多久判定掉线")
 	// 账号认证。留空 = 完全关闭，行为与改造前一致（家里那台老部署不用动）。
 	flag.StringVar(&authFile, "auth-file", "", "客户端账号库 JSON 路径（留空则不要求认证）")
+	// 管理员密码：App 远程建号/改密/绑网络的凭证，走 PSK 加密通道传输，独立 PSK 分发。
+	flag.StringVar(&adminPass, "admin-pass", "", "管理员密码（App 远程管理账号用；留空则禁用管理）")
 }
 
 // route 描述一条「relay 流 ID → 目标客户端流」的映射。
@@ -318,21 +322,61 @@ func (r *relay) handleClientConn(c net.Conn) {
 
 	// 账号认证（可选）：只在配置了 -auth-file 时要求。认证在 Mux 启动前完成，
 	// 家里那套没配账号文件的部署走不到这里，行为一字不变。
+	//
+	// 控制协议 v2：同一条连接先发一帧控制请求，op 决定后续动作——
+	//   connect 建隧道（老 client 的 v1 帧自动识别为 connect）、
+	//   login   只校验密码并返回该账号有权访问的网络列表，
+	//   admin   校验管理密码后执行账号增删改查。
+	// login/admin 是一次性操作，回完响应即关闭连接。
 	var authSite, authUser string
 	if authDB != nil {
-		ip := c.RemoteAddr().String()
-		if i := strings.LastIndexByte(ip, ':'); i > 0 {
-			ip = ip[:i] // 限流按 IP，不带端口，否则换端口就能绕过
-		}
-		authSite, err = internal.ServerAuth(sec, func(u, p, s string) byte {
-			code := authDB.Check(u, p, s, ip)
-			if code == 0 {
-				authUser = strings.ToLower(strings.TrimSpace(u))
+		req, cerr := internal.ServerControl(sec, func(q internal.AuthRequest, ip string) (byte, []byte) {
+			switch q.Op {
+			case internal.AuthOpLogin:
+				res, code := authDB.Login(q.User, q.Pass, ip)
+				if code != 0 {
+					return code, nil
+				}
+				b, _ := internal.EncodeAdminResponse(internal.AdminResponse{OK: true, Login: res, Version: internal.ProtocolVersion})
+				return 0, b
+
+			case internal.AuthOpAdmin:
+				if adminPass == "" {
+					return internal.AuthErrDisabled, nil
+				}
+				if subtle.ConstantTimeCompare([]byte(q.Pass), []byte(adminPass)) != 1 {
+					return internal.AuthErrAdminPass, nil
+				}
+				cmd, err := internal.DecodeAdminCommand(q.Data)
+				if err != nil {
+					return internal.AuthErrAdminCmd, nil
+				}
+				resp := authDB.ExecAdmin(cmd)
+				resp.Version = internal.ProtocolVersion
+				b, _ := internal.EncodeAdminResponse(resp)
+				log.Printf("[relay] 管理操作 %s user=%s ok=%v", cmd.Op, cmd.User, resp.OK)
+				return 0, b
+
+			case internal.AuthOpConnect:
+				// v1 老帧（无 op）也走这里，User/Pass/Site 由解码层还原。
+				code := authDB.Check(q.User, q.Pass, q.Site, ip)
+				if code == 0 {
+					authUser = strings.ToLower(strings.TrimSpace(q.User))
+					authSite = q.Site
+				}
+				return code, nil
+
+			default:
+				return internal.AuthErrBadCmd, nil
 			}
-			return code
 		}, 10*time.Second)
-		if err != nil {
-			log.Printf("[relay] client 认证失败(%s): %v", c.RemoteAddr(), err)
+		if cerr != nil {
+			log.Printf("[relay] client 控制请求失败(%s): %v", c.RemoteAddr(), cerr)
+			sec.Close()
+			return
+		}
+		// login/admin 是一次性查询/管理，回完就断开，不进入 Mux/隧道数据面。
+		if req.Op != internal.AuthOpConnect {
 			sec.Close()
 			return
 		}

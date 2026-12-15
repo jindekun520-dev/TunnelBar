@@ -367,7 +367,8 @@ tunnelbar/
 | [docs/client.md](docs/client.md) | client 全部参数、TUN 模式、连接池读数、状态接口字段 |
 | [docs/gateway.md](docs/gateway.md) | Web 网关配置、子域/端口两种模式、密码体系、Guacamole 接入、网络唤醒 |
 | [docs/macos-app.md](docs/macos-app.md) | 菜单栏 App 用法、资产模型、网络唤醒、配置项、图标与打包 |
-| [docs/account-auth.md](docs/account-auth.md) | 客户端账号密码认证：把办公网分给同事，一人一号、绑定站点、账号管理 |
+| [docs/app-accounts.md](docs/app-accounts.md) | **图形化账号体系（3.0）**：App 里建号、启动登录、选网络连隧道 |
+| [docs/account-auth.md](docs/account-auth.md) | 客户端账号密码认证协议底层：一人一号、绑定站点、账号库与热重载 |
 | [docs/performance.md](docs/performance.md) | 从 340KB/s 到 1.67MB/s 的调优记录与实测数据 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 按现象排查：连不上 / 慢 / 登录进不去 / 证书 / 端口占用 |
 | [docs/security.md](docs/security.md) | 威胁模型、PSK 管理、公网暴露面、加固清单 |

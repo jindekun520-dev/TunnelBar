@@ -64,6 +64,16 @@ func authCodeErr(code byte) error {
 		return ErrAuthRequired
 	case AuthErrBusy:
 		return ErrAuthBusy
+	case AuthErrAdminPass:
+		return ErrAdminPass
+	case AuthErrAdminCmd:
+		return ErrAdminCmd
+	case AuthErrDisabled:
+		return ErrDisabled
+	case AuthErrNoUser:
+		return ErrNoUser
+	case AuthErrBadCmd:
+		return ErrBadCmd
 	default:
 		return fmt.Errorf("认证失败（错误码 %d）", code)
 	}
@@ -292,6 +302,13 @@ type AuthDB struct {
 
 func NewAuthDB(path string) (*AuthDB, error) {
 	db := &AuthDB{path: path, users: make(map[string]AuthUser), fails: make(map[string]int), until: make(map[string]time.Time)}
+	// 账号文件还不存在（全新部署、第一个账号都没建）时先建空库，
+	// 否则管理员无法通过 App 建第一个号——会形成死锁。
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		if err := WriteAuthFile(path, nil); err != nil {
+			return nil, err
+		}
+	}
 	if err := db.Reload(); err != nil {
 		return nil, err
 	}
@@ -333,9 +350,8 @@ func (db *AuthDB) Reload() error {
 		}
 		users[name] = u
 	}
-	if len(users) == 0 {
-		return errors.New("账号文件里没有有效账号")
-	}
+	// 允许空账号库：全新部署时一个账号都没有，等管理员用 App 建第一个号。
+	// 空库下所有登录校验都会因找不到账号而拒绝，不会有安全问题。
 
 	db.mu.Lock()
 	db.users = users

@@ -36,8 +36,8 @@ echo "▸ 版本：$VER"
 cp "$HERE/app.icns" "$APP/Contents/Resources/app.icns"
 cp "$HERE/testsrv.py" "$APP/Contents/Resources/testsrv.py"
 
-# 隧道二进制：client（生产）与 relay/home（本机自测需要）
-for f in client relay.local home.local; do
+# 隧道二进制：client（生产）、tunnelctl（登录/建号控制）、relay/home（本机自测需要）
+for f in client tunnelctl relay.local home.local; do
   if [ -f "$TUNNEL/bin/$f" ]; then
     cp "$TUNNEL/bin/$f" "$APP/Contents/Resources/$f"
   else
@@ -45,7 +45,7 @@ for f in client relay.local home.local; do
   fi
 done
 
-chmod +x "$APP/Contents/MacOS/TunnelBar" "$APP/Contents/Resources/client" 2>/dev/null || true
+chmod +x "$APP/Contents/MacOS/TunnelBar" "$APP/Contents/Resources/client" "$APP/Contents/Resources/tunnelctl" 2>/dev/null || true
 
 echo "▸ ad-hoc 签名 ..."
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "⚠️  签名失败，可忽略（ad-hoc 环境下不影响本机运行）"

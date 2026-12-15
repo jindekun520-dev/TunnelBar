@@ -313,6 +313,16 @@ struct Config: Codable {
     /// 当前选中的环境名；空 = 没启用多环境
     var activeSite: String = ""
 
+    // MARK: 账号体系（图形化建号 + 启动登录）
+    /// relay 上开启账号认证后，用于管理（建号/改密/绑网络）的 relay 地址。
+    /// 留空 = 用第一个环境的 relay 地址。
+    var adminRelay: String = ""
+    /// 当前已登录账号名（登录成功后写入；只存账号名，密码在钥匙串）。
+    var loggedInUser: String = ""
+    /// 登录成功后 relay 返回的本账号有权访问的网络（站点 ID）列表。
+    /// 菜单「网络」只列这里面的站点；空数组且已登录 = 有全部网络权限。
+    var authorizedSites: [String] = []
+
     // 网络唤醒（Wake-on-LAN）
     /// 魔术包 UDP 端口。9 最常见；少数老网卡只认 7
     var wolPort: Int = 9
@@ -373,6 +383,9 @@ struct Config: Codable {
         tunMTU = try c.decodeIfPresent(Int.self, forKey: .tunMTU) ?? d.tunMTU
         sites = try c.decodeIfPresent([SiteProfile].self, forKey: .sites) ?? d.sites
         activeSite = try c.decodeIfPresent(String.self, forKey: .activeSite) ?? d.activeSite
+        adminRelay = try c.decodeIfPresent(String.self, forKey: .adminRelay) ?? d.adminRelay
+        loggedInUser = try c.decodeIfPresent(String.self, forKey: .loggedInUser) ?? d.loggedInUser
+        authorizedSites = try c.decodeIfPresent([String].self, forKey: .authorizedSites) ?? d.authorizedSites
         wolPort = try c.decodeIfPresent(Int.self, forKey: .wolPort) ?? d.wolPort
         wolBroadcast = try c.decodeIfPresent([String].self, forKey: .wolBroadcast) ?? d.wolBroadcast
         wolEndpoint = try c.decodeIfPresent(String.self, forKey: .wolEndpoint) ?? d.wolEndpoint
@@ -1433,6 +1446,98 @@ enum LoginItem {
     }
 }
 
+// MARK: - 账号体系（登录 / 远程建号）
+//
+// App 不直接实现隧道控制协议，而是调用内嵌的 tunnelctl 二进制：
+//   login —— 向 relay 校验账号密码，拿回该账号有权访问的网络（站点）列表；
+//   admin —— 管理员远程建号 / 改密 / 绑网络 / 删除 / 列表。
+// 所有命令走 PSK 加密通道，密码经环境变量传入，不进命令行、不落配置文件。
+
+struct CtlAccount: Decodable {
+    let user: String
+    let sites: [String]?
+    let note: String?
+}
+
+struct CtlResult: Decodable {
+    let ok: Bool
+    let error: String?
+    let accounts: [CtlAccount]?
+    let login: CtlAccount?
+    let version: Int?
+}
+
+func tunnelctlBinaryPath() -> String {
+    Paths.resources.appendingPathComponent("tunnelctl").path
+}
+
+/// 调用内嵌 tunnelctl，返回解析后的 JSON；任何失败都返回 ok=false 的结果。
+func runCtl(_ args: [String], env: [String: String] = [:], timeout: TimeInterval = 10) -> CtlResult {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: tunnelctlBinaryPath())
+    proc.arguments = args
+    var e = ProcessInfo.processInfo.environment
+    e["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+    for (k, v) in env { e[k] = v }
+    proc.environment = e
+    let out = Pipe()
+    let errPipe = Pipe()
+    proc.standardOutput = out
+    proc.standardError = errPipe
+    do {
+        try proc.run()
+    } catch {
+        return CtlResult(ok: false, error: "无法启动 tunnelctl: \(error.localizedDescription)",
+                         accounts: nil, login: nil, version: nil)
+    }
+    // 带超时等待，避免 relay 不可达时永久卡住
+    var waited: TimeInterval = 0
+    while proc.isRunning && waited < timeout {
+        Thread.sleep(forTimeInterval: 0.05)
+        waited += 0.05
+    }
+    if proc.isRunning { proc.terminate() }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+    let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !data.isEmpty, let r = try? JSONDecoder().decode(CtlResult.self, from: data) else {
+        return CtlResult(ok: false, error: errText.isEmpty ? "tunnelctl 无响应" : errText,
+                         accounts: nil, login: nil, version: nil)
+    }
+    return r
+}
+
+enum AccountAPI {
+    /// 管理密码存钥匙串（固定 account，与具体 relay 无关——管理员只有一套）
+    static let adminKeychainAccount = "admin-password"
+    static let adminEnvKey = "TUNNEL_ADMIN_PASS"
+
+    static func saveAdminPass(_ p: String) { Keychain.save(p, account: adminKeychainAccount) }
+    static func loadAdminPass() -> String? { Keychain.load(account: adminKeychainAccount) }
+    static func deleteAdminPass() { Keychain.delete(account: adminKeychainAccount) }
+
+    static func baseArgs(relay: String, key: String) -> [String] {
+        ["-relay", relay, "-key", key]
+    }
+
+    static func login(relay: String, key: String, user: String, pass: String) -> CtlResult {
+        runCtl(baseArgs(relay: relay, key: key) + ["login"],
+               env: ["TUNNEL_USER": user, "TUNNEL_PASS": pass])
+    }
+
+    static func admin(_ op: String, relay: String, key: String, adminPass: String,
+                      user: String = "", pass: String = "", sites: [String] = [], note: String = "") -> CtlResult {
+        var args = baseArgs(relay: relay, key: key) + ["admin", op]
+        if !user.isEmpty { args += ["-u", user] }
+        if !sites.isEmpty { args += ["-s", sites.joined(separator: ",")] }
+        if !note.isEmpty { args += ["-n", note] }
+        // 新密码/管理密码走环境变量；add/pass 时把新密码放进 TUNNEL_PASS
+        var env: [String: String] = [adminEnvKey: adminPass]
+        if !pass.isEmpty { env["TUNNEL_PASS"] = pass }
+        return runCtl(args, env: env)
+    }
+}
+
 // MARK: - 启动参数组装
 
 func clientBinaryPath() -> String {
@@ -1621,7 +1726,8 @@ final class MenuClickRow: NSView {
 
 // MARK: - 菜单栏应用
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
+                        NSTableViewDataSource, NSTableViewDelegate {
     private var statusItem: NSStatusItem!
     private let runner = Runner()
     private var cfg = Config.load()
@@ -1634,6 +1740,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     private var lastAssetSig = ""
     private var lastForwardSig = ""
+
+    // MARK: 账号体系
+    private var accountWindow: NSWindow?
+    private var accountTableView: NSTableView?
+    private var accountRows: [CtlAccount] = []
+    /// 启动登录向导是否已经在本次运行里弹过（避免 tick 里重复弹）
+    private var didOfferLoginThisLaunch = false
 
     // MARK: 资产可达性
 
@@ -1707,6 +1820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "开机自启", action: #selector(toggleLogin), keyEquivalent: "")
     /// 隧道账号：显示当前环境的登录账号，点开登录/登出。
     private let accountItem = NSMenuItem(title: "账号", action: #selector(showAccountMenu), keyEquivalent: "")
+    private let manageItem = NSMenuItem(title: "管理账号…", action: #selector(showAccountManager), keyEquivalent: "")
     private let copySocksItem = NSMenuItem(title: "复制 SOCKS 地址", action: #selector(copySocks), keyEquivalent: "c")
     /// 这两项点完菜单不该收起（一个是开关，一个可能想复制几次），所以用可点击行渲染
     private var loginRow: MenuClickRow?
@@ -1750,6 +1864,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 稍等一拍，让菜单先画出来
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.startProduction()
+            }
+        }
+
+        // 账号体系：未登录时启动弹登录向导（同事安装后第一次打开就走这里）。
+        // 只在本机配了 relay 地址时弹——纯家里单环境、从没配过 relay 的不打扰。
+        if cfg.loggedInUser.isEmpty && !accountRelay.isEmpty && accountRelay != "relay.example.com:7100" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, !self.didOfferLoginThisLaunch, self.cfg.loggedInUser.isEmpty else { return }
+                self.didOfferLoginThisLaunch = true
+                self.runLoginWizard()
             }
         }
     }
@@ -1830,6 +1954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         configItem.image = menuIcon("slider.horizontal.3")
         copySocksItem.image = menuIcon("doc.on.doc")
         accountItem.image = menuIcon("person.badge.key")
+        manageItem.image = menuIcon("person.crop.circle.badge.plus")
         reloadItem.image = menuIcon("arrow.clockwise")
         resourcesItem.image = menuIcon("square.grid.2x2")
         forwardsItem.image = menuIcon("arrow.left.arrow.right")
@@ -1844,6 +1969,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reloadItem.target = self
         loginItem.target = self
         accountItem.target = self
+        manageItem.target = self
         copySocksItem.target = self
         tunItem.target = self
         tunItem.action = #selector(toggleTun)
@@ -1892,6 +2018,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         siteItem.submenu = NSMenu()
         menu.addItem(siteItem)
         menu.addItem(accountItem)
+        menu.addItem(manageItem)
         menu.addItem(resourcesItem)
         menu.addItem(forwardsItem)
         menu.addItem(poolItem)
@@ -3848,84 +3975,351 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshAccountItem()
     }
 
-    /// 账号菜单标题：显示当前环境绑定的账号与登录状态。
-    /// 没有配账号的环境（家里）显示「无需登录」，不打扰。
+    /// 账号菜单标题：显示当前登录账号。
     private func refreshAccountItem() {
-        guard let p = cfg.activeSiteProfile, !p.authUser.isEmpty else {
-            accountItem.title = "账号 · 当前环境无需登录"
-            return
-        }
-        if let cred = Keychain.loadAuth(relay: p.relay, site: p.siteID), !cred.pass.isEmpty {
+        if !cfg.loggedInUser.isEmpty {
             let err = status?.authError ?? ""
             accountItem.title = err.isEmpty
-                ? "账号 · \(cred.user)（已登录）"
-                : "账号 · \(cred.user)（登录失效，点此重登）"
+                ? "账号 · \(cfg.loggedInUser)（已登录）"
+                : "账号 · \(cfg.loggedInUser)（登录失效，点此重登）"
         } else {
-            accountItem.title = "账号 · 未登录（点此登录 \(p.authUser)）"
+            accountItem.title = "账号 · 未登录（点此登录）"
         }
     }
 
-    /// 点「账号」：菜单先收起再弹面板，避免和菜单 tracking loop 打架。
+    // MARK: 账号体系 UI
+
+    /// 当前用于登录/管理的 relay 地址：优先全局 adminRelay，否则当前环境，再否则第一个环境。
+    private var accountRelay: String {
+        if !cfg.adminRelay.isEmpty { return cfg.adminRelay }
+        if let p = cfg.activeSiteProfile, !p.relay.isEmpty { return p.relay }
+        return cfg.sites.first?.relay ?? cfg.relay
+    }
+
+    /// 已知的站点 ID（网络）：从环境配置里取；至少给一对默认（home / 默认站点）。
+    private var knownSiteIDs: [String] {
+        var ids = cfg.sites.map { $0.siteID }.filter { !$0.isEmpty }
+        if !ids.contains("home") { ids.insert("home", at: 0) }
+        if !ids.contains("office") { ids.append("office") }
+        return ids
+    }
+
+    private func siteDisplayName(_ id: String) -> String {
+        if id.isEmpty { return "默认网络" }
+        if let p = cfg.sites.first(where: { $0.siteID == id }) { return p.name }
+        return id
+    }
+
+    /// 弹一个带说明的文本框，返回输入内容（nil=取消）。
+    private func promptText(title: String, message: String, default: String = "",
+                            secure: Bool = false) -> String? {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = message
+        let tf: NSTextField = secure
+            ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
+            : NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
+        tf.stringValue = `default`
+        a.accessoryView = tf
+        a.addButton(withTitle: "确定")
+        a.addButton(withTitle: "取消")
+        if a.runModal() == .alertFirstButtonReturn {
+            return tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return nil
+    }
+
+    // MARK: 同事：登录向导
+
+    /// 点「账号」：启动登录向导。
     @objc private func showAccountMenu() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.presentAccountDialog()
+            self?.runLoginWizard()
         }
     }
 
-    /// 登录/登出面板。当前环境没配账号 → 提示怎么配；配了 → 输入账号密码存钥匙串。
-    private func presentAccountDialog() {
-        guard let p = cfg.activeSiteProfile else { return }
-        let current = Keychain.loadAuth(relay: p.relay, site: p.siteID)
-
+    /// 登录向导：输入账号密码 → tunnelctl login → 拿到授权网络 → 存凭据 → 展示网络让用户选。
+    private func runLoginWizard(force: Bool = false) {
+        if !force && !cfg.loggedInUser.isEmpty { return }
         let a = NSAlert()
-        a.messageText = "登录 \(p.name)"
-        if p.authUser.isEmpty {
-            a.informativeText = "该环境还没登录过。输入管理员分配给你的账号密码；\n凭据只存在系统钥匙串，不写进配置文件。家里隧道可忽略此项。"
-        } else {
-            a.informativeText = "账号密码只存在系统钥匙串，用于向中继证明身份；同事一人一号。"
+        a.messageText = "登录隧道"
+        a.informativeText = "输入管理员分配给你的账号密码。登录后会显示你有权限使用的网络，点一个即可连接。"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 86))
+        let relayField = NSTextField(frame: NSRect(x: 0, y: 60, width: 300, height: 22))
+        relayField.stringValue = accountRelay
+        relayField.placeholderString = "relay 地址:端口"
+        let userField = NSTextField(frame: NSRect(x: 0, y: 32, width: 300, height: 22))
+        userField.placeholderString = "账号"
+        let passField = NSSecureTextField(frame: NSRect(x: 0, y: 4, width: 300, height: 22))
+        passField.placeholderString = "密码"
+        box.addSubview(relayField); box.addSubview(userField); box.addSubview(passField)
+        a.accessoryView = box
+        a.addButton(withTitle: "登录")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+
+        let relay = relayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pass = passField.stringValue
+        guard !relay.isEmpty, !user.isEmpty, !pass.isEmpty else {
+            alert("信息不全", "relay 地址、账号、密码都要填。"); return
         }
 
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 58))
-        let userField = NSTextField(frame: NSRect(x: 0, y: 29, width: 300, height: 22))
-        userField.placeholderString = "账号"
-        userField.stringValue = current?.user ?? p.authUser
-        let passField = NSSecureTextField(frame: NSRect(x: 0, y: 3, width: 300, height: 22))
-        passField.placeholderString = "密码"
-        box.addSubview(userField)
-        box.addSubview(passField)
-        a.accessoryView = box
+        let res = AccountAPI.login(relay: relay, key: cfg.effectiveKey, user: user, pass: pass)
+        guard res.ok, let login = res.login else {
+            alert("登录失败", res.error ?? "账号或密码错误，或 relay 暂不可达。")
+            return
+        }
 
-        a.addButton(withTitle: "登录")
-        if current != nil { a.addButton(withTitle: "退出登录") }
-        a.addButton(withTitle: "取消")
-        let r = a.runModal()
-        // alertFirstButton=登录；第二个在已登录时是登出，否则是取消
-        if r == .alertFirstButtonReturn {
-            let u = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let pw = passField.stringValue
-            guard !u.isEmpty, !pw.isEmpty else {
-                alert("信息不全", "账号和密码都要填。")
+        // 存登录态：账号名进配置；密码进钥匙串（按 relay+账号 存，供 client 注入）
+        cfg.loggedInUser = login.user
+        cfg.authorizedSites = login.sites ?? []
+        if cfg.adminRelay.isEmpty { cfg.adminRelay = relay }
+        cfg.save()
+        Keychain.saveAuth(relay: relay, site: "", user: login.user, pass: pass)
+        appLog("登录成功 \(login.user)，授权网络 \(login.sites?.joined(separator: ",") ?? "全部")")
+        refreshAccountItem()
+
+        // 展示有权限的网络，让用户点一个连上
+        presentNetworkPicker()
+    }
+
+    /// 展示已登录账号有权限的网络，点一个即切换到该网络并建隧道。
+    private func presentNetworkPicker() {
+        let sites = cfg.authorizedSites
+        if sites.isEmpty {
+            // 全部网络权限：列出所有已知网络
+            let all = knownSiteIDs
+            if all.isEmpty {
+                alert("没有可用网络", "管理员尚未给你分配网络，请联系管理员。")
                 return
             }
-            Keychain.saveAuth(relay: p.relay, site: p.siteID, user: u, pass: pw)
-            // 账号名写回配置，下次弹窗默认带出来；不存密码。
-            if let idx = cfg.sites.firstIndex(where: { $0.name == p.name }) {
-                cfg.sites[idx].authUser = u
-                cfg.save()
-            }
-            appLog("已保存隧道账号 \(u)（环境 \(p.name)）")
-            refreshAccountItem()
-            if runner.running {
-                restartClient(reason: "切换账号后重连")
-            } else {
-                toggle()
-            }
-        } else if r == .alertSecondButtonReturn && current != nil {
-            Keychain.deleteAuth(relay: p.relay, site: p.siteID)
-            appLog("已退出账号（环境 \(p.name)）")
-            refreshAccountItem()
-            if runner.running { restartClient(reason: "退出账号后断开重连") }
+            showNetworkChoice(all)
+        } else {
+            showNetworkChoice(sites)
         }
+    }
+
+    private func showNetworkChoice(_ ids: [String]) {
+        let a = NSAlert()
+        a.messageText = "选择要连接网络"
+        a.informativeText = "你的账号可以访问以下网络。选择一个后会自动建立隧道。"
+        let pop = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 26), pullsDown: false)
+        for id in ids { pop.addItem(withTitle: siteDisplayName(id)) }
+        a.accessoryView = pop
+        a.addButton(withTitle: "连接")
+        a.addButton(withTitle: "稍后")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let chosen = ids[pop.indexOfSelectedItem]
+        connectToNetwork(chosen)
+    }
+
+    /// 点某个网络：确保有对应环境 → 切换 → 建隧道。
+    private func connectToNetwork(_ siteID: String) {
+        // 找到或创建对应环境
+        var name = cfg.sites.first(where: { $0.siteID == siteID })?.name
+        if name == nil {
+            let p = SiteProfile(name: siteDisplayName(siteID), relay: accountRelay,
+                                siteID: siteID, key: cfg.effectiveKey)
+            cfg.sites.append(p)
+            cfg.save()
+            name = p.name
+        }
+        guard let n = name else { return }
+        // 把登录凭据写到该环境，makeProductionSpec 会注入
+        if let idx = cfg.sites.firstIndex(where: { $0.name == n }) {
+            cfg.sites[idx].authUser = cfg.loggedInUser
+            // 密码按该环境的 relay+siteID 也存一份，client 启动能读到
+            if let cred = Keychain.loadAuth(relay: accountRelay, site: "") {
+                Keychain.saveAuth(relay: cfg.sites[idx].relay, site: siteID,
+                                  user: cred.user, pass: cred.pass)
+            }
+            cfg.save()
+        }
+        switchSite(to: n)
+        if !runner.running { startProduction() }
+        appLog("已按网络 \(siteDisplayName(siteID)) 建立隧道")
+    }
+
+    // MARK: 管理员：远程建号界面
+
+    @objc private func showAccountManager() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.openAccountManager()
+        }
+    }
+
+    private func adminCredential() -> (relay: String, key: String, pass: String)? {
+        let relay = accountRelay
+        let key = cfg.effectiveKey
+        if let p = AccountAPI.loadAdminPass(), !p.isEmpty {
+            return (relay, key, p)
+        }
+        guard let p = promptText(title: "管理员登录",
+                                 message: "输入管理员密码，用于远程管理 relay 上的账号（首次输入后会存进系统钥匙串）。",
+                                 secure: true), !p.isEmpty else { return nil }
+        AccountAPI.saveAdminPass(p)
+        return (relay, key, p)
+    }
+
+    private func openAccountManager() {
+        guard let cred = adminCredential() else { return }
+        let res = AccountAPI.admin("list", relay: cred.relay, key: cred.key, adminPass: cred.pass)
+        guard res.ok else {
+            alert("连接失败", res.error ?? "无法列出账号，检查 relay 地址/密钥/管理密码。")
+            return
+        }
+        accountRows = res.accounts ?? []
+        // 用窗口展示账号列表 + 操作按钮
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 380),
+                           styleMask: [.titled, .closable, .miniaturizable],
+                           backing: .buffered, defer: false)
+        win.title = "账号管理 · \(cred.relay)"
+        win.center()
+
+        let tv = NSTableView(frame: NSRect(x: 20, y: 60, width: 520, height: 280))
+        let col1 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("user"))
+        col1.title = "账号"; col1.width = 150
+        let col2 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("sites"))
+        col2.title = "绑定网络"; col2.width = 230
+        let col3 = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("note"))
+        col3.title = "备注"; col3.width = 140
+        tv.addTableColumn(col1); tv.addTableColumn(col2); tv.addTableColumn(col3)
+        tv.dataSource = self
+        tv.delegate = self
+        accountTableView = tv
+        let scroll = NSScrollView(frame: NSRect(x: 20, y: 60, width: 520, height: 280))
+        scroll.documentView = tv
+        scroll.hasVerticalScroller = true
+        win.contentView?.addSubview(scroll)
+
+        func button(_ title: String, _ x: CGFloat, _ action: Selector) {
+            let b = NSButton(frame: NSRect(x: x, y: 16, width: 100, height: 30))
+            b.title = title
+            b.bezelStyle = .rounded
+            b.target = self
+            b.action = action
+            win.contentView?.addSubview(b)
+        }
+        button("新建账号", 20, #selector(addAccountClicked))
+        button("改密码", 128, #selector(changePassClicked))
+        button("改网络", 236, #selector(changeSitesClicked))
+        button("删除", 344, #selector(delAccountClicked))
+        button("刷新", 452, #selector(refreshAccountClicked))
+
+        accountWindow = win
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func selectedAccount() -> CtlAccount? {
+        guard let tv = accountTableView, tv.selectedRow >= 0, tv.selectedRow < accountRows.count else {
+            alert("请先选择账号", "在列表里点选一个账号再操作。"); return nil
+        }
+        return accountRows[tv.selectedRow]
+    }
+
+    @objc private func refreshAccountClicked() {
+        guard let cred = adminCredential() else { return }
+        let res = AccountAPI.admin("list", relay: cred.relay, key: cred.key, adminPass: cred.pass)
+        if res.ok { accountRows = res.accounts ?? []; accountTableView?.reloadData() }
+        else { alert("刷新失败", res.error ?? "未知错误") }
+    }
+
+    @objc private func addAccountClicked() {
+        guard let cred = adminCredential() else { return }
+        guard let u = promptText(title: "新建账号", message: "输入账号名（英文/数字，唯一）。"), !u.isEmpty else { return }
+        guard let p = promptText(title: "初始密码", message: "至少 8 位，交给同事首次登录使用。", secure: true), p.count >= 8 else {
+            alert("密码太短", "密码至少 8 位。"); return
+        }
+        let sites = pickSitesForAccount()
+        let res = AccountAPI.admin("add", relay: cred.relay, key: cred.key, adminPass: cred.pass,
+                                   user: u, pass: p, sites: sites)
+        if res.ok { alert("已创建", "账号 \(u) 已创建，绑定网络：\(sites.map { siteDisplayName($0) }.joined(separator: "、"))（空=全部）。"); refreshAccountClicked() }
+        else { alert("创建失败", res.error ?? "未知错误") }
+    }
+
+    @objc private func changePassClicked() {
+        guard let acc = selectedAccount(), let cred = adminCredential() else { return }
+        guard let p = promptText(title: "改密码", message: "为账号 \(acc.user) 设置新密码（至少 8 位）。", secure: true), p.count >= 8 else {
+            alert("密码太短", "密码至少 8 位。"); return
+        }
+        let res = AccountAPI.admin("pass", relay: cred.relay, key: cred.key, adminPass: cred.pass,
+                                   user: acc.user, pass: p)
+        if res.ok { alert("已修改", "账号 \(acc.user) 的密码已更新。") }
+        else { alert("修改失败", res.error ?? "未知错误") }
+    }
+
+    @objc private func changeSitesClicked() {
+        guard let acc = selectedAccount(), let cred = adminCredential() else { return }
+        let sites = pickSitesForAccount(current: acc.sites ?? [])
+        let res = AccountAPI.admin("sites", relay: cred.relay, key: cred.key, adminPass: cred.pass,
+                                   user: acc.user, sites: sites)
+        if res.ok { alert("已更新", "账号 \(acc.user) 的绑定网络已更新。"); refreshAccountClicked() }
+        else { alert("修改失败", res.error ?? "未知错误") }
+    }
+
+    @objc private func delAccountClicked() {
+        guard let acc = selectedAccount(), let cred = adminCredential() else { return }
+        let a = NSAlert()
+        a.messageText = "删除账号 \(acc.user)？"
+        a.informativeText = "删除后该账号立即无法登录，同事需要重新分配账号。"
+        a.addButton(withTitle: "删除")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let res = AccountAPI.admin("del", relay: cred.relay, key: cred.key, adminPass: cred.pass,
+                                   user: acc.user)
+        if res.ok { refreshAccountClicked() }
+        else { alert("删除失败", res.error ?? "未知错误") }
+    }
+
+    /// 让用户勾选绑定网络（多选）。返回站点 ID 列表；空 = 全部网络。
+    private func pickSitesForAccount(current: [String] = []) -> [String] {
+        let ids = knownSiteIDs
+        let a = NSAlert()
+        a.messageText = "绑定网络"
+        a.informativeText = "勾选这个账号可以访问的网络（可多选）。全不勾 = 可访问全部网络。"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: max(70, 24 * (ids.count + 1))))
+        var buttons: [NSButton] = []
+        for (i, id) in ids.enumerated() {
+            let b = NSButton(checkboxWithTitle: siteDisplayName(id),
+                             target: nil, action: nil)
+            b.frame = NSRect(x: 0, y: 24 * (ids.count - i) + 8, width: 270, height: 20)
+            b.state = current.contains(id) ? .on : .off
+            box.addSubview(b); buttons.append(b)
+        }
+        a.accessoryView = box
+        a.addButton(withTitle: "确定")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return current }
+        var out: [String] = []
+        for (i, b) in buttons.enumerated() where b.state == .on { out.append(ids[i]) }
+        return out
+    }
+
+    // NSTableViewDataSource / Delegate（账号管理窗口）
+    func numberOfRows(in tableView: NSTableView) -> Int { accountRows.count }
+
+    func tableView(_ tv: NSTableView, viewFor col: NSTableColumn?, row: Int) -> NSView? {
+        guard row < accountRows.count else { return nil }
+        let acc = accountRows[row]
+        let id = col?.identifier.rawValue ?? ""
+        let text: String
+        switch id {
+        case "user":  text = acc.user
+        case "sites": text = (acc.sites ?? []).isEmpty ? "全部网络"
+                             : (acc.sites ?? []).map { siteDisplayName($0) }.joined(separator: "、")
+        case "note":  text = acc.note ?? ""
+        default:      text = ""
+        }
+        let tf = NSTextField(frame: NSRect(x: 4, y: 0, width: 200, height: 20))
+        tf.stringValue = text
+        tf.isBezeled = false
+        tf.drawsBackground = false
+        tf.isEditable = false
+        tf.isSelectable = false
+        tf.font = NSFont.systemFont(ofSize: 13)
+        return tf
     }
 
     /// 认证失败时由 tick 触发：提示重登，避免用户对着「连不上中继」猜原因。
@@ -3939,11 +4333,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             let a = NSAlert()
             a.messageText = "隧道登录失败"
-            a.informativeText = "\(err)\n\n请在菜单「账号」里重新输入密码（同事账号由管理员在 relay 上开通）。"
+            a.informativeText = "\(err)\n\n请点菜单「账号」重新登录（账号由管理员在「管理账号」里开通）。"
             a.addButton(withTitle: "重新登录")
             a.addButton(withTitle: "稍后")
             if a.runModal() == .alertFirstButtonReturn {
-                self.presentAccountDialog()
+                self.runLoginWizard(force: true)
             }
         }
     }

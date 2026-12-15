@@ -30,6 +30,9 @@ echo "▸ authctl → linux/amd64（账号管理工具，随 relay 部署到 202
 GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/authctl.linux-amd64 ./cmd/authctl/
 GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/authctl ./cmd/authctl/
 
+echo "▸ tunnelctl → darwin/$(go env GOARCH)（App 登录/建号的控制客户端，内嵌进 App）"
+GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/tunnelctl ./cmd/tunnelctl/
+
 # 本机联调用（同一台机器模拟三端）
 echo "▸ 本机测试版 relay/home → darwin/$(go env GOARCH)"
 GOOS=darwin GOARCH=$(go env GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/relay.local ./cmd/relay/
