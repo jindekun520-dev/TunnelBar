@@ -246,6 +246,7 @@ async function refresh(){
     state = await api('/api/state');
     render();
   }catch(e){}
+  return state;
 }
 
 function render(){
@@ -266,29 +267,42 @@ function render(){
   document.getElementById('stLat').textContent = (st && st.pool && st.pool.length) ? (Math.min(...st.pool.filter(p=>p.rtt_ms>0).map(p=>p.rtt_ms)).toFixed(0)+' ms') : '—';
   const errEl = document.getElementById('stErr');
   errEl.textContent = st && st.last_error ? ('最近错误：'+st.last_error) : '';
-  document.getElementById('btnConnect').style.display = state.running ? 'none' : '';
+  document.getElementById('btnConnect').style.display = (!state.running && c.loggedInUser) ? '' : 'none';
   document.getElementById('btnDisconnect').style.display = state.running ? '' : 'none';
+  document.getElementById('btnTest').style.display = (state.running && c.loggedInUser) ? '' : 'none';
 
   // 账号区
   const ab = document.getElementById('acctBox');
   if(c.loggedInUser){
     ab.innerHTML = '<div><span class="dot on"></span>已登录账号 <b>'+esc(c.loggedInUser)+'</b>'
-      + (state.authCred?' <span class="tag">凭据已保存</span>':' <span class="tag warn">未登录到该环境</span>')
-      + '</div><div class="mut" style="font-size:12px;margin-top:4px">可在「环境」里切换有权限的网络</div>';
+      + '</div><div class="mut" style="font-size:12px;margin-top:4px">可在「环境」里切换有权限的网络；切换后自动重连</div>';
     document.getElementById('btnLogout').style.display = '';
   }else{
-    ab.innerHTML = '<div class="mut">尚未登录。点「管理账号」或登录输入账号密码。</div>'
+    ab.innerHTML = '<div class="mut">尚未登录，请先登录账号（管理员分配的账号密码）。</div>'
       + '<button id="btnShowLogin" class="sm" style="margin-top:8px">登录</button>';
     document.getElementById('btnLogout').style.display = 'none';
     document.getElementById('btnShowLogin').onclick = showLoginDialog;
   }
 
-  // 环境
+  // 环境：只列已登录账号有权限的网络（全权限=AuthSites 为空列全部）
   const sb = document.getElementById('siteBox');
-  sb.innerHTML = (c.sites||[]).map(s=>
-    '<span class="chip'+(s.name===c.activeSite?' sel':'')+'" data-site="'+esc(s.name)+'">'
-    + '<b>'+esc(s.name)+'</b> <span class="mut" style="font-size:11px">'+esc(s.siteID||'默认')+'</span></span>'
-  ).join('');
+  const auths = c.authorizedSites || [];
+  const allow = (s) => {
+    if(!c.loggedInUser) return false;
+    if(auths.length === 0) return true;
+    return auths.includes(s.siteID);
+  };
+  const visible = (c.sites||[]).filter(allow);
+  if(!c.loggedInUser){
+    sb.innerHTML = '<div class="mut">请先登录账号，登录后显示可访问的网络</div>';
+  } else if(!visible.length){
+    sb.innerHTML = '<div class="mut">当前账号没有可访问的网络</div>';
+  } else {
+    sb.innerHTML = visible.map(s=>
+      '<span class="chip'+(s.name===c.activeSite?' sel':'')+'" data-site="'+esc(s.name)+'">'
+      + '<b>'+esc(s.name)+'</b> <span class="mut" style="font-size:11px">'+esc(s.siteID||'默认')+'</span></span>'
+    ).join('');
+  }
   sb.querySelectorAll('.chip').forEach(el=>el.onclick=async()=>{
     const r = await api('/api/site',{name:el.dataset.site});
     if(!r.ok) toast(r.error||'切换失败', true); else toast('已切换到 '+el.dataset.site);
@@ -394,8 +408,6 @@ document.getElementById('btnLogin').onclick = async ()=>{
   if(!r.ok){toast(r.error||'登录失败',true);return;}
   toast('登录成功：'+r.login.user);
   closeModal('modalAcct');
-  // 登录后自动连接
-  await api('/api/connect',{});
   refresh();
 };
 
@@ -537,7 +549,15 @@ document.getElementById('btnLog').onclick = async ()=>{
 };
 document.getElementById('btnReload').onclick = ()=>{ doAction('/api/config/reload',{},'已重载配置'); };
 
-refresh();
+let _autoPrompted = false;
+async function autoPromptLogin(){
+  if(_autoPrompted || !state) return;
+  if(state.config && state.config.loggedInUser) { _autoPrompted = true; return; }
+  _autoPrompted = true;
+  showLoginDialog();
+}
+
+refresh().then(autoPromptLogin);
 setInterval(refresh, 2000);
 </script>
 </body>

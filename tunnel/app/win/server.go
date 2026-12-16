@@ -131,12 +131,37 @@ func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// siteAllowed 判断已登录账号是否有权访问某站点。
+// 授权列表为空 = 全权限（与 relay 语义一致）；未登录时不允许连接。
+func (a *app) siteAllowedLocked(p SiteProfile) bool {
+	if a.cfg.LoggedIn == "" {
+		return false
+	}
+	if len(a.cfg.AuthSites) == 0 {
+		return true
+	}
+	for _, id := range a.cfg.AuthSites {
+		if id == p.SiteID {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) apiConnect(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	cfg := a.cfg
 	p := cfg.activeSiteProfile()
+	if !a.siteAllowedLocked(p) {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "请先登录账号，并选择有权限的网络"})
+		return
+	}
 	user, pass := a.creds.authCred(p.Relay, p.SiteID)
+	if user == "" || pass == "" {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "当前环境没有可用凭据，请重新登录"})
+		return
+	}
 	err := a.runner.start(startOptions{cfg: cfg, site: p, user: user, pass: pass})
 	if err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
@@ -170,6 +195,13 @@ func (a *app) apiSite(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "没有这个环境"})
 		return
+	}
+	// 只能切换到已登录账号有权限的网络
+	for _, s := range a.cfg.Sites {
+		if s.Name == body.Name && !a.siteAllowedLocked(s) {
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "该账号没有访问「" + s.Name + "」的权限"})
+			return
+		}
 	}
 	wasRunning := a.runner.running()
 	a.cfg.ActiveSite = body.Name
@@ -211,14 +243,46 @@ func (a *app) apiLogin(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.AdminRelay == "" {
 		a.cfg.AdminRelay = body.Relay
 	}
+	allowed := map[string]bool{}
+	if len(res.Login.Sites) == 0 {
+		allowed[""] = true
+		for i := range a.cfg.Sites {
+			allowed[a.cfg.Sites[i].SiteID] = true
+		}
+	} else {
+		for _, id := range res.Login.Sites {
+			allowed[id] = true
+		}
+	}
 	for i := range a.cfg.Sites {
-		if a.cfg.Sites[i].Relay == body.Relay {
+		if a.cfg.Sites[i].Relay == body.Relay && allowed[a.cfg.Sites[i].SiteID] {
 			a.cfg.Sites[i].AuthUser = res.Login.User
 			a.creds.saveAuth(a.cfg.Sites[i].Relay, a.cfg.Sites[i].SiteID, res.Login.User, body.Pass)
 		}
 	}
-	a.creds.saveAuth(body.Relay, "", res.Login.User, body.Pass)
+	if allowed[""] && len(res.Login.Sites) == 0 {
+		a.creds.saveAuth(body.Relay, "", res.Login.User, body.Pass)
+	}
+	// 若当前站点不在授权范围（如 shaoyg 只允许 office），切到第一个有权限的站点
+	cur := a.cfg.activeSiteProfile()
+	if !a.siteAllowedLocked(cur) {
+		for _, s := range a.cfg.Sites {
+			if a.siteAllowedLocked(s) {
+				a.cfg.ActiveSite = s.Name
+				break
+			}
+		}
+	}
 	_ = a.cfg.save()
+	a.mu.Unlock()
+	// 登录成功即建立隧道（不等用户再点连接）
+	a.mu.Lock()
+	if ctxSite := a.cfg.activeSiteProfile(); a.siteAllowedLocked(ctxSite) {
+		u, pw := a.creds.authCred(ctxSite.Relay, ctxSite.SiteID)
+		if u != "" && pw != "" {
+			_ = a.runner.start(startOptions{cfg: a.cfg, site: ctxSite, user: u, pass: pw})
+		}
+	}
 	a.mu.Unlock()
 	writeJSON(w, map[string]interface{}{"ok": true, "login": res.Login})
 }

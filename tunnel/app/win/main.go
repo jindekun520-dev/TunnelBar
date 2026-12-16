@@ -123,14 +123,17 @@ func main() {
 		_ = srv.Serve(ln)
 	}()
 
-	// 启动阶段：已登录则自动连接
+	// 启动阶段：已登录（且当前环境有权限、有凭据）才自动连接
 	if a.cfg.AutoConnect && a.cfg.LoggedIn != "" {
 		go func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			p := a.cfg.activeSiteProfile()
+			if !a.siteAllowedLocked(p) {
+				return
+			}
 			user, pass := a.creds.authCred(p.Relay, p.SiteID)
-			if user != "" || pass == "" {
+			if user != "" && pass != "" {
 				_ = a.runner.start(startOptions{cfg: a.cfg, site: p, user: user, pass: pass})
 			}
 		}()
@@ -163,9 +166,15 @@ func onReady(a *app) {
 	go func() {
 		for range connectItem.ClickedCh {
 			a.mu.Lock()
-			p := a.cfg.activeSiteProfile()
-			user, pass := a.creds.authCred(p.Relay, p.SiteID)
-			_ = a.runner.start(startOptions{cfg: a.cfg, site: p, user: user, pass: pass})
+			if a.cfg.LoggedIn != "" {
+				p := a.cfg.activeSiteProfile()
+				if a.siteAllowedLocked(p) {
+					user, pass := a.creds.authCred(p.Relay, p.SiteID)
+					if user != "" && pass != "" {
+						_ = a.runner.start(startOptions{cfg: a.cfg, site: p, user: user, pass: pass})
+					}
+				}
+			}
 			a.mu.Unlock()
 		}
 	}()
