@@ -522,21 +522,37 @@ function connStatus(){
   if(ST.running) return {t:"连接中", cls:"tag-warn", v:"连接中", vc:"v-warn", dot:"dot-err"};
   return {t:"未连接", cls:"tag-gray", v:"未连接", vc:"", dot:""};
 }
-function renderConn(){
-  const c = connStatus();
-  const st = ST && ST.status;
-  let lat = null;
-  if(st && st.pool){
-    const al = st.pool.filter(p=>p.alive && p.rtt_ms>0);
-    if(al.length) lat = al.reduce((a,p)=>a+p.rtt_ms,0)/al.length;
-  }
-  const cfg = ST.config;
-  const active = cfg ? cfg.activeSite : "";
-  const tunOn = cfg && cfg.tunEnabled;
+/* 连接页：骨架只在状态签名变化时重建（避免 2s 轮询整页重绘导致闪烁），
+   数值就地更新，不触发淡入动画。 */
+let connSigLast = null;
+let connAlertsLast = null;
 
+function connSig(){
+  const st = ST && ST.status, cfg = ST.config || {};
+  return JSON.stringify([
+    ST.running, !!(st && st.ready), ST.tunError || "",
+    st ? (st.last_error || "") : "", cfg.activeSite, cfg.tunEnabled,
+    (cfg.sites || []).map(s => s.name + "|" + (siteAllowed(s) ? 1 : 0) + "|" + (s.relay || "")).join(";"),
+    switchingSite, !!(st && st.tun && st.tun.enabled),
+  ]);
+}
+
+function renderConn(){
+  if(!ST) return;
+  if(connSig() !== connSigLast || !$("stat-grid")){
+    connSigLast = connSig();
+    buildConn();
+  }
+  updateConn();
+}
+
+function buildConn(){
+  const c = connStatus();
+  const cfg = ST.config || {};
+  const active = cfg.activeSite || "";
   $("page-actions").innerHTML =
     '<span class="tag '+c.cls+'"><span class="dot '+(c.dot||"")+'"></span>'+c.t+'</span>'
-    + '<span class="tag tag-info">环境：'+esc(active||"—")+'</span>'
+    + '<span class="tag tag-info">环境：'+esc(active)+'</span>'
     + '<button class="btn btn-primary" id="a-conn">连接</button>'
     + '<button class="btn" id="a-disc">断开</button>'
     + '<button class="btn" id="a-test">测试连通性</button>'
@@ -546,45 +562,95 @@ function renderConn(){
   $("a-test").onclick  = doTest;
   $("a-refresh").onclick = async e=>{ e.target.innerHTML='<span class="spin"></span>'; await refreshState(); };
 
-  const site = cfg ? (cfg.sites||[]).find(s=>s.name===active) : null;
-  let html = '<div class="stat-grid">'
-    + '<div class="stat-card"><div class="stat-label"><span class="dot '+(c.dot||"")+'"></span>隧道状态</div><div class="stat-value '+c.vc+'" id="sv-status">'+c.v+'</div></div>'
-    + '<div class="stat-card"><div class="stat-label">连接池</div><div class="stat-value">'+(st? st.pool_alive+" / "+st.pool_total : "—")+'</div></div>'
-    + '<div class="stat-card"><div class="stat-label">活跃流</div><div class="stat-value">'+(st? st.active : "—")+'</div></div>'
-    + '<div class="stat-card"><div class="stat-label">流量 收 / 发</div><div class="stat-value" style="font-size:17px;white-space:nowrap">'+(st? fmtBytes(st.rx_bytes)+' <small>/</small> '+fmtBytes(st.tx_bytes) : "—")+'</div></div>'
-    + '<div class="stat-card"><div class="stat-label">延迟</div><div class="stat-value">'+(lat!=null? Math.round(lat)+' <small>ms</small>' : "—")+'</div></div>'
-    + '</div>';
-
-  if(ST.tunError) html += '<div class="alert alert-err">TUN 启动失败：'+esc(ST.tunError)+'</div>';
-  else if(st && st.last_error) html += '<div class="alert alert-warn">最近错误：'+esc(st.last_error)+'</div>';
-  else if(ST.running && !(st&&st.ready)) html += '<div class="alert alert-info">隧道正在建立连接，请稍候…</div>';
-
-  if(tunOn && st && st.tun && st.tun.enabled){
-    html += '<div class="card hoverable"><div class="card-title">TUN 全局直连</div><div class="card-desc">已接管以下网段（当前环境专用，不串台）</div>'
-      + '<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
-      + '<span class="tag tag-ok"><span class="dot dot-ok"></span>运行中</span>'
-      + (st.tun.routes||[]).map(r=>'<span class="chip">'+esc(r)+'</span>').join("")
-      + '<span class="stat-label" style="margin-left:auto">TCP '+(st.tun.tcp_active||0)+'/'+(st.tun.tcp_total||0)+' · UDP '+(st.tun.udp_active||0)+'/'+(st.tun.udp_total||0)+'</span>'
-      + '</div></div>';
-  }
-
-  const sites = (cfg && cfg.sites) || [];
-  html += '<div class="card"><div class="card-title">环境切换</div><div class="card-desc">当前账号有权限的网络，点击即切换并重连</div><div class="site-list">'
-    + sites.map(s=>{
-        const ok = siteAllowed(s);
-        const on = s.name===active;
-        return '<button class="site-btn'+(on?" active":"")+(ok?"":" disabled")+'" data-site="'+esc(s.name)+'">'
-          + '<span class="site-dot'+(on?'':'')+'"></span>'
-          + '<span><div class="site-name">'+esc(s.name)+(on?' <span class="tag tag-info" style="height:20px;margin-left:4px">当前</span>':'')+'</div>'
-          + '<div class="site-meta">'+(ok? esc(s.relay||"") : "无权限")+'</div></span>'
-          + (switchingSite===s.name?'<span class="spin"></span>':'')
+  let html = '<div id="conn-alerts"></div>'
+    + '<div class="stat-grid" id="stat-grid">'
+    + '<div class="stat-card"><div class="stat-label"><span class="dot" id="sv-dot"></span>隧道状态</div><div class="stat-value" id="sv-status">—</div></div>'
+    + '<div class="stat-card"><div class="stat-label">连接池</div><div class="stat-value" id="sv-pool">—</div></div>'
+    + '<div class="stat-card"><div class="stat-label">活跃流</div><div class="stat-value" id="sv-active">—</div></div>'
+    + '<div class="stat-card"><div class="stat-label">流量 收 / 发</div><div class="stat-value" id="sv-traffic" style="font-size:17px;white-space:nowrap">—</div></div>'
+    + '<div class="stat-card"><div class="stat-label">延迟</div><div class="stat-value" id="sv-lat">—</div></div>'
+    + '</div>'
+    + '<div id="conn-tun" class="card hoverable hidden"><div class="card-title">TUN 全局直连</div><div class="card-desc">已接管以下网段（当前环境专用，不串台）</div><div id="conn-tun-body" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap"></div></div>'
+    + '<div class="card"><div class="card-title">环境切换</div><div class="card-desc">当前账号有权限的网络，点击即切换并重连</div><div class="site-list" id="site-list">'
+    + (cfg.sites || []).map(s=>{
+        return '<button class="site-btn" data-site="'+esc(s.name)+'">'
+          + '<span class="site-dot"></span>'
+          + '<span><div class="site-name">'+esc(s.name)+'</div>'
+          + '<div class="site-meta">'+esc(siteAllowed(s)? (s.relay||"") : "无权限")+'</div></span>'
+          + '<span class="spin hidden"></span>'
           + '</button>';
       }).join("")
     + '</div></div>';
   $("page").innerHTML = html;
-  document.querySelectorAll(".site-btn").forEach(el=>{
-    el.onclick = ()=> switchSite(el.dataset.site, el);
+  document.querySelectorAll("#site-list .site-btn").forEach(el=>{
+    el.onclick = ()=> switchSite(el.dataset.site);
   });
+  connAlertsLast = null;
+}
+
+function updateConn(){
+  const st = ST.status, cfg = ST.config || {};
+  const c = connStatus();
+
+  // 指标数值就地更新
+  setNum("sv-pool",  st ? st.pool_alive + " / " + st.pool_total : "—");
+  setNum("sv-active", st ? String(st.active) : "—");
+  const tr = st ? fmtBytes(st.rx_bytes)+' <small>/</small> '+fmtBytes(st.tx_bytes) : "—";
+  const trEl = $("sv-traffic");
+  if(trEl._last !== tr){ trEl._last = tr; trEl.innerHTML = tr; }
+  let lat = null;
+  if(st && st.pool){
+    const al = st.pool.filter(p=>p.alive && p.rtt_ms>0);
+    if(al.length) lat = al.reduce((a,p)=>a+p.rtt_ms,0)/al.length;
+  }
+  setNum("sv-lat", lat != null ? Math.round(lat) + " ms" : "—");
+
+  // 状态卡：文本/颜色变了才改（呼吸圆点动画不中断）
+  const sv = $("sv-status");
+  if(sv.textContent !== c.v){
+    sv.textContent = c.v;
+    sv.className = "stat-value " + c.vc;
+  }
+  const dot = $("sv-dot");
+  const dc = "dot " + (c.dot || "");
+  if(dot.className !== dc) dot.className = dc;
+
+  // 告警条：内容变了才重绘
+  let alerts = "";
+  if(ST.tunError) alerts = '<div class="alert alert-err">TUN 启动失败：'+esc(ST.tunError)+'</div>';
+  else if(st && st.last_error) alerts = '<div class="alert alert-warn">最近错误：'+esc(st.last_error)+'</div>';
+  else if(ST.running && !(st&&st.ready)) alerts = '<div class="alert alert-info">隧道正在建立连接，请稍候…</div>';
+  if(alerts !== connAlertsLast){
+    connAlertsLast = alerts;
+    $("conn-alerts").innerHTML = alerts;
+  }
+
+  // TUN 卡
+  const tunEl = $("conn-tun"), tb = $("conn-tun-body");
+  if(cfg.tunEnabled && st && st.tun && st.tun.enabled){
+    const t = st.tun;
+    const body = '<span class="tag tag-ok"><span class="dot dot-ok"></span>运行中</span>'
+      + (t.routes||[]).map(r=>'<span class="chip">'+esc(r)+'</span>').join("")
+      + '<span class="stat-label" style="margin-left:auto">TCP '+(t.tcp_active||0)+'/'+(t.tcp_total||0)+' · UDP '+(t.udp_active||0)+'/'+(t.udp_total||0)+'</span>';
+    tunEl.classList.remove("hidden");
+    if(tb._last !== body){ tb._last = body; tb.innerHTML = body; }
+  }else{
+    tunEl.classList.add("hidden");
+  }
+
+  // 环境按钮选中态 / 权限 / 加载圈（就地 toggle，不重建）
+  document.querySelectorAll("#site-list .site-btn").forEach(el=>{
+    const name = el.dataset.site;
+    const s = (cfg.sites||[]).find(x=>x.name===name);
+    el.classList.toggle("active", name === cfg.activeSite);
+    el.classList.toggle("disabled", !s || !siteAllowed(s));
+    el.querySelector(".spin").classList.toggle("hidden", switchingSite !== name);
+  });
+}
+
+function setNum(id, v){
+  const el = $(id);
+  if(el && el.textContent !== v) el.textContent = v;
 }
 async function doConnect(){
   try{ await api("api/connect"); toast("连接指令已发出"); }
@@ -605,7 +671,7 @@ async function doTest(){
   }catch(e){ if(e.message!=="请先登录") toast(e.message,"err"); }
   refreshState();
 }
-async function switchSite(name, el){
+async function switchSite(name){
   if(switchingSite) return;
   switchingSite = name;
   renderConn(); // 立即显示加载圈
