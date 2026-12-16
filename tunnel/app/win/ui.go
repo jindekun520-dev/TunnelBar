@@ -135,6 +135,14 @@ type nativeUI struct {
 	// 日志
 	logEdit *walk.TextEdit
 
+	// 导航 / 分页
+	navList   *walk.ListBox
+	pageConn  *walk.Composite
+	pageAsset *walk.Composite
+	pageFw    *walk.Composite
+	pageAdv   *walk.Composite
+	pageLog   *walk.Composite
+
 	lastSiteSig string
 }
 
@@ -191,6 +199,7 @@ func runLoginNative(api *apiClient) bool {
 	var dlg *walk.Dialog
 	var leRelay, leUser, lePass *walk.LineEdit
 	var lblErr *walk.Label
+	var btnLogin *walk.PushButton
 	ok := false
 
 	relayDefault := ""
@@ -249,29 +258,30 @@ func runLoginNative(api *apiClient) bool {
 	}
 
 	d.Dialog{
-		AssignTo: &dlg,
-		Title:    "私有隧道 · 登录",
-		MinSize:  d.Size{Width: 400, Height: 420},
-		Size:     d.Size{Width: 400, Height: 420},
-		Layout:   d.VBox{Margins: d.Margins{Left: 28, Top: 22, Right: 28, Bottom: 20}, Spacing: 12},
-		Font:     font9,
+		AssignTo:   &dlg,
+		Title:      "私有隧道 · 登录",
+		MinSize:    d.Size{Width: 400, Height: 440},
+		Size:       d.Size{Width: 400, Height: 440},
+		Background: d.SolidColorBrush{Color: walk.RGB(255, 255, 255)},
+		Layout:       d.VBox{Margins: d.Margins{Left: 28, Top: 24, Right: 28, Bottom: 20}, Spacing: 12},
+		Font:         font9,
+		DefaultButton: &btnLogin,
 		Children: []d.Widget{
 			d.Composite{
 				Layout: d.VBox{MarginsZero: true, Spacing: 4},
 				Children: []d.Widget{
-					d.Label{Text: "私有隧道", Font: font14, TextColor: walk.RGB(30, 36, 48)},
-					d.Label{Text: "请使用管理员分配的账号密码登录", Font: font9, TextColor: walk.RGB(120, 128, 140)},
+					d.Label{Text: "● 私有隧道", Font: font14, TextColor: walk.RGB(37, 99, 235)},
+					d.Label{Text: "请使用管理员分配的账号密码登录", Font: font9, TextColor: walk.RGB(107, 114, 128)},
 				},
 			},
 			field("relay 地址", d.LineEdit{AssignTo: &leRelay, Text: relayDefault, CueBanner: "例如 223.112.238.68:7100", MinSize: d.Size{Height: 30}}),
 			field("账号", d.LineEdit{AssignTo: &leUser, Text: userDefault, CueBanner: "账号", MinSize: d.Size{Height: 30}}),
 			field("密码", d.LineEdit{AssignTo: &lePass, PasswordMode: true, CueBanner: "密码", MinSize: d.Size{Height: 30}}),
 			d.Label{AssignTo: &lblErr, Text: "", TextColor: walk.RGB(200, 43, 43), MinSize: d.Size{Height: 18}},
-			d.PushButton{Text: "登  录", Font: font10b, MinSize: d.Size{Height: 34}, OnClicked: doLogin},
+			d.PushButton{AssignTo: &btnLogin, Text: "登  录", Font: font10b, MinSize: d.Size{Height: 34}, OnClicked: doLogin},
 			d.PushButton{Text: "退出", OnClicked: func() { dlg.Cancel() }},
 		},
 	}.Create(nil)
-	dlg.SetDefaultButton(nil)
 	dlg.Run()
 	return ok
 }
@@ -305,53 +315,110 @@ func (u *nativeUI) build() {
 	u.assetModel = &assetTableModel{}
 	u.fwModel = &simpleTableModel{}
 
+	// ===== 设计变量 =====
+	f8 := d.Font{Family: "Microsoft YaHei UI", PointSize: 8}
 	f9 := d.Font{Family: "Microsoft YaHei UI", PointSize: 9}
 	f9b := d.Font{Family: "Microsoft YaHei UI", PointSize: 9, Bold: true}
-	f11b := d.Font{Family: "Microsoft YaHei UI", PointSize: 11, Bold: true}
-	f14b := d.Font{Family: "Microsoft YaHei UI", PointSize: 14, Bold: true}
-	bg := walk.RGB(245, 247, 250)
-	card := walk.RGB(255, 255, 255)
-	line := walk.RGB(226, 231, 238)
-	text := walk.RGB(30, 36, 48)
-	muted := walk.RGB(120, 128, 140)
+	f13b := d.Font{Family: "Microsoft YaHei UI", PointSize: 13, Bold: true}
+	f16b := d.Font{Family: "Microsoft YaHei UI", PointSize: 16, Bold: true}
 
-	// 顶部：状态卡（状态指示灯 + 环境 + 操作按钮）
-	header := d.Composite{
-		Background: d.SolidColorBrush{Color: card},
-		Border:     true,
-		Layout: d.HBox{Margins: d.Margins{Left: 16, Top: 12, Right: 16, Bottom: 12}, Spacing: 10},
+	appBg := walk.RGB(242, 245, 249)   // 右侧内容区底色
+	sideBg := walk.RGB(255, 255, 255)  // 左侧栏底色
+	cardBg := walk.RGB(255, 255, 255)  // 卡片底色
+	divider := walk.RGB(226, 231, 238) // 分隔线
+	txt := walk.RGB(17, 24, 39)
+	muted := walk.RGB(107, 114, 128)
+	blue := walk.RGB(37, 99, 235)
+	green := walk.RGB(22, 163, 74)
+	amber := walk.RGB(217, 119, 6)
+	red := walk.RGB(220, 38, 38)
+
+	// ===== 左侧导航栏 =====
+	navItems := []string{"  连接状态", "  内网资产", "  端口转发", "  高级设置", "  运行日志"}
+
+	sidebar := d.Composite{
+		Background: d.SolidColorBrush{Color: sideBg},
+		Layout:     d.VBox{Margins: d.Margins{Left: 0, Top: 0, Right: 0, Bottom: 0}, Spacing: 0},
+		MinSize:    d.Size{Width: 190},
+		MaxSize:    d.Size{Width: 190},
 		Children: []d.Widget{
-			d.Label{AssignTo: &u.lblStatus, Text: "未连接", Font: f14b, TextColor: walk.RGB(200, 43, 43)},
-			d.Label{Text: "  环境", TextColor: muted, Font: f9},
-			d.Label{AssignTo: &u.lblSite, Text: "—", Font: f9b},
-			d.HSpacer{},
-			d.PushButton{AssignTo: &u.btnConn, Text: "连接", MinSize: d.Size{Width: 72, Height: 30}, OnClicked: func() { u.doPost("api/connect", nil, "已连接") }},
-			d.PushButton{AssignTo: &u.btnDiscon, Text: "断开", MinSize: d.Size{Width: 72, Height: 30}, OnClicked: func() { u.doPost("api/disconnect", nil, "已断开") }},
-			d.PushButton{AssignTo: &u.btnTest, Text: "测试连通性", MinSize: d.Size{Height: 30}, OnClicked: u.onTest},
-			d.PushButton{Text: "刷新", MinSize: d.Size{Width: 60, Height: 30}, OnClicked: u.refresh},
+			// Logo 区
+			d.Composite{
+				Layout: d.VBox{Margins: d.Margins{Left: 18, Top: 18, Right: 18, Bottom: 14}, Spacing: 2},
+				Children: []d.Widget{
+					d.Label{Text: "私有隧道", Font: f16b, TextColor: txt},
+					d.Label{Text: "Windows 客户端", Font: f8, TextColor: muted},
+				},
+			},
+			// 导航
+			d.Composite{
+				Layout: d.VBox{Margins: d.Margins{Left: 10, Top: 0, Right: 10, Bottom: 0}, Spacing: 2},
+				Children: []d.Widget{
+					d.ListBox{
+						AssignTo:              &u.navList,
+						Model:                 navItems,
+						MinSize:               d.Size{Height: 160},
+						Font:                  f9b,
+						OnCurrentIndexChanged: u.onNavChanged,
+					},
+				},
+			},
+			d.VSpacer{},
+			// 底部账号区
+			d.Composite{
+				Layout: d.VBox{Margins: d.Margins{Left: 18, Top: 0, Right: 18, Bottom: 16}, Spacing: 6},
+				Children: []d.Widget{
+					d.Composite{
+						Background: d.SolidColorBrush{Color: walk.RGB(241, 245, 249)},
+						Layout:     d.HBox{Margins: d.Margins{Left: 10, Top: 8, Right: 10, Bottom: 8}, Spacing: 6},
+						Children: []d.Widget{
+							d.Label{Text: "●", TextColor: green, Font: f9},
+							d.Label{AssignTo: &u.lblAccount, Text: "未登录", Font: f9b, TextColor: txt},
+						},
+					},
+					d.PushButton{AssignTo: &u.btnLogout, Text: "退出登录", MinSize: d.Size{Height: 30}, OnClicked: u.onLogout},
+				},
+			},
 		},
 	}
 
+	// ===== 顶部条（右侧） =====
+	topbar := d.Composite{
+		Background: d.SolidColorBrush{Color: sideBg},
+		Layout:     d.HBox{Margins: d.Margins{Left: 20, Top: 12, Right: 20, Bottom: 12}, Spacing: 10},
+		Children: []d.Widget{
+			d.Label{AssignTo: &u.lblStatus, Text: "● 未连接", Font: f13b, TextColor: red},
+			d.Label{Text: "│", Font: f9, TextColor: divider},
+			d.Label{Text: "当前环境", Font: f9, TextColor: muted},
+			d.Label{AssignTo: &u.lblSite, Text: "—", Font: f9b, TextColor: txt},
+			d.HSpacer{},
+			d.PushButton{AssignTo: &u.btnConn, Text: "连接", MinSize: d.Size{Width: 76, Height: 30}, OnClicked: func() { u.doPost("api/connect", nil, "已连接") }},
+			d.PushButton{AssignTo: &u.btnDiscon, Text: "断开", MinSize: d.Size{Width: 76, Height: 30}, OnClicked: func() { u.doPost("api/disconnect", nil, "已断开") }},
+			d.PushButton{AssignTo: &u.btnTest, Text: "测试连通性", MinSize: d.Size{Height: 30}, OnClicked: u.onTest},
+			d.PushButton{Text: "刷新", MinSize: d.Size{Width: 64, Height: 30}, OnClicked: u.refresh},
+		},
+	}
+
+	// ===== 页面：连接状态 =====
 	statCard := func(title string, lbl **walk.Label) d.Widget {
 		return d.Composite{
-			Background: d.SolidColorBrush{Color: card},
-			Border:     true,
-			Layout:     d.VBox{Margins: d.Margins{Left: 14, Top: 10, Right: 14, Bottom: 10}, Spacing: 2},
-			MinSize:    d.Size{Width: 150, Height: 68},
+			Background: d.SolidColorBrush{Color: cardBg},
+			Layout:     d.VBox{Margins: d.Margins{Left: 16, Top: 12, Right: 16, Bottom: 12}, Spacing: 4},
+			MinSize:    d.Size{Width: 148, Height: 76},
 			Children: []d.Widget{
 				d.Label{Text: title, Font: f9, TextColor: muted},
-				d.Label{AssignTo: lbl, Text: "—", Font: f11b, TextColor: text},
+				d.Label{AssignTo: lbl, Text: "—", Font: f16b, TextColor: txt},
 			},
 		}
 	}
 
-	// 连接页：统计卡 + 环境切换 + 错误行 + 账号行
 	connPage := d.Composite{
-		Background: d.SolidColorBrush{Color: bg},
-		Layout:     d.VBox{Margins: d.Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}, Spacing: 10},
+		AssignTo: &u.pageConn,
+		Layout:   d.VBox{Margins: d.Margins{Left: 20, Top: 18, Right: 20, Bottom: 18}, Spacing: 14},
 		Children: []d.Widget{
+			d.Label{Text: "概览", Font: f13b, TextColor: txt},
 			d.Composite{
-				Layout: d.HBox{Spacing: 10, MarginsZero: true},
+				Layout: d.HBox{Spacing: 12, MarginsZero: true},
 				Children: []d.Widget{
 					statCard("状态", &u.lblStatusInline),
 					statCard("连接池", &u.lblPool),
@@ -360,44 +427,36 @@ func (u *nativeUI) build() {
 					statCard("延迟", &u.lblLat),
 				},
 			},
+			d.Label{Text: "切换环境", Font: f13b, TextColor: txt},
 			d.Composite{
-				Background: d.SolidColorBrush{Color: card},
-				Border:     true,
-				Layout:     d.VBox{Margins: d.Margins{Left: 14, Top: 10, Right: 14, Bottom: 10}, Spacing: 8},
+				Background: d.SolidColorBrush{Color: cardBg},
+				Layout:     d.VBox{Margins: d.Margins{Left: 16, Top: 12, Right: 16, Bottom: 12}, Spacing: 8},
 				Children: []d.Widget{
-					d.Label{Text: "环境（当前账号有权限的网络）", Font: f9, TextColor: muted},
+					d.Label{Text: "当前账号有权限的网络", Font: f9, TextColor: muted},
 					d.Composite{AssignTo: &u.siteBox, Layout: d.HBox{Spacing: 8, MarginsZero: true}},
 				},
 			},
-			d.Composite{
-				Background: d.SolidColorBrush{Color: card},
-				Border:     true,
-				Layout:     d.HBox{Margins: d.Margins{Left: 14, Top: 10, Right: 14, Bottom: 10}, Spacing: 8},
-				Children: []d.Widget{
-					d.Label{AssignTo: &u.lblAccount, Text: "", Font: f9b, TextColor: text},
-					d.HSpacer{},
-					d.PushButton{AssignTo: &u.btnLogout, Text: "退出登录", MinSize: d.Size{Width: 80, Height: 28}, OnClicked: u.onLogout},
-				},
-			},
-			d.Label{AssignTo: &u.lblErr, Text: "", TextColor: walk.RGB(200, 43, 43), Font: f9},
+			d.Label{AssignTo: &u.lblErr, Text: "", TextColor: red, Font: f9},
 		},
 	}
 
-	// 资产页
+	// ===== 页面：资产 =====
 	assetPage := d.Composite{
-		Background: d.SolidColorBrush{Color: bg},
-		Layout:     d.VBox{Margins: d.Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}, Spacing: 8},
+		AssignTo: &u.pageAsset,
+		Visible:  false,
+		Layout:   d.VBox{Margins: d.Margins{Left: 20, Top: 18, Right: 20, Bottom: 18}, Spacing: 10},
 		Children: []d.Widget{
 			d.Composite{
-				Layout: d.HBox{Spacing: 8, MarginsZero: true},
+				Layout: d.HBox{MarginsZero: true, Spacing: 8},
 				Children: []d.Widget{
-					d.PushButton{Text: "＋ 添加资产", MinSize: d.Size{Width: 96, Height: 30}, OnClicked: func() { u.onAssetEdit(-1) }},
+					d.Label{Text: "内网资产", Font: f13b, TextColor: txt},
+					d.Label{AssignTo: &u.lblAssetCount, Text: "", Font: f9, TextColor: muted},
+					d.HSpacer{},
+					d.PushButton{Text: "＋ 添加资产", MinSize: d.Size{Width: 100, Height: 30}, OnClicked: func() { u.onAssetEdit(-1) }},
 					d.PushButton{Text: "打开", MinSize: d.Size{Width: 64, Height: 30}, OnClicked: u.onAssetOpen},
 					d.PushButton{Text: "编辑", MinSize: d.Size{Width: 64, Height: 30}, OnClicked: func() { u.onAssetEdit(u.assetSelected()) }},
 					d.PushButton{Text: "唤醒", MinSize: d.Size{Width: 64, Height: 30}, OnClicked: u.onAssetWake},
 					d.PushButton{Text: "删除", MinSize: d.Size{Width: 64, Height: 30}, OnClicked: u.onAssetDel},
-					d.HSpacer{},
-					d.Label{AssignTo: &u.lblAssetCount, Text: "", Font: f9, TextColor: muted},
 				},
 			},
 			d.TableView{
@@ -416,20 +475,22 @@ func (u *nativeUI) build() {
 		},
 	}
 
-	// 端口转发页
+	// ===== 页面：端口转发 =====
 	fwPage := d.Composite{
-		Background: d.SolidColorBrush{Color: bg},
-		Layout:     d.VBox{Margins: d.Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}, Spacing: 8},
+		AssignTo: &u.pageFw,
+		Visible:  false,
+		Layout:   d.VBox{Margins: d.Margins{Left: 20, Top: 18, Right: 20, Bottom: 18}, Spacing: 10},
 		Children: []d.Widget{
 			d.Composite{
-				Layout: d.HBox{Spacing: 8, MarginsZero: true},
+				Layout: d.HBox{MarginsZero: true, Spacing: 8},
 				Children: []d.Widget{
-					d.Label{Text: "规则格式：本地端口:目标主机:目标端口", Font: f9, TextColor: muted},
+					d.Label{Text: "端口转发", Font: f13b, TextColor: txt},
 					d.HSpacer{},
-					d.PushButton{Text: "＋ 添加转发", MinSize: d.Size{Width: 96, Height: 30}, OnClicked: u.onForwardAdd},
-					d.PushButton{Text: "删除选中", MinSize: d.Size{Width: 84, Height: 30}, OnClicked: u.onForwardDel},
+					d.PushButton{Text: "＋ 添加转发", MinSize: d.Size{Width: 100, Height: 30}, OnClicked: u.onForwardAdd},
+					d.PushButton{Text: "删除选中", MinSize: d.Size{Width: 88, Height: 30}, OnClicked: u.onForwardDel},
 				},
 			},
+			d.Label{Text: "规则格式：本地端口:目标主机:目标端口（例 10022:10.10.1.91:22）", Font: f9, TextColor: muted},
 			d.TableView{
 				AssignTo:         &u.fwTV,
 				AlternatingRowBG: true,
@@ -441,74 +502,82 @@ func (u *nativeUI) build() {
 		},
 	}
 
-	// 高级页
+	// ===== 页面：高级 =====
 	advPage := d.Composite{
-		Background: d.SolidColorBrush{Color: bg},
-		Layout:     d.VBox{Margins: d.Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}, Spacing: 10},
+		AssignTo: &u.pageAdv,
+		Visible:  false,
+		Layout:   d.VBox{Margins: d.Margins{Left: 20, Top: 18, Right: 20, Bottom: 18}, Spacing: 14},
 		Children: []d.Widget{
+			d.Label{Text: "高级设置", Font: f13b, TextColor: txt},
 			d.Composite{
-				Background: d.SolidColorBrush{Color: card},
-				Border:     true,
-				Layout:     d.VBox{Margins: d.Margins{Left: 14, Top: 10, Right: 14, Bottom: 10}, Spacing: 6},
+				Background: d.SolidColorBrush{Color: cardBg},
+				Layout:     d.VBox{Margins: d.Margins{Left: 16, Top: 12, Right: 16, Bottom: 12}, Spacing: 6},
 				Children: []d.Widget{
-					d.Label{Text: "全局直连（TUN）", Font: f9b, TextColor: text},
+					d.Label{Text: "全局直连（TUN）", Font: f9b, TextColor: txt},
 					d.CheckBox{AssignTo: &u.chkTun, Text: "开启 TUN（WinTUN 虚拟网卡；需要以管理员身份运行本程序）", Font: f9, OnCheckedChanged: u.onTunToggle},
 					d.Label{AssignTo: &u.lblTun, Text: "TUN：未启用", Font: f9, TextColor: muted},
-					d.Label{AssignTo: &u.lblTunEr, Text: "", TextColor: walk.RGB(200, 43, 43), Font: f9},
+					d.Label{AssignTo: &u.lblTunEr, Text: "", TextColor: red, Font: f9},
 				},
 			},
 			d.Composite{
-				Background: d.SolidColorBrush{Color: card},
-				Border:     true,
-				Layout:     d.HBox{Margins: d.Margins{Left: 14, Top: 10, Right: 14, Bottom: 10}, Spacing: 12},
+				Background: d.SolidColorBrush{Color: cardBg},
+				Layout:     d.HBox{Margins: d.Margins{Left: 16, Top: 12, Right: 16, Bottom: 12}, Spacing: 12},
 				Children: []d.Widget{
 					d.CheckBox{AssignTo: &u.chkAuto, Text: "开机自启", Font: f9, OnCheckedChanged: u.onAutoToggle},
 					d.HSpacer{},
-					d.PushButton{Text: "重建连接池", MinSize: d.Size{Width: 88, Height: 28}, OnClicked: func() { u.doPost("api/pool/rebuild", nil, "已重建连接池") }},
-					d.PushButton{Text: "重载配置", MinSize: d.Size{Width: 80, Height: 28}, OnClicked: func() { u.doPost("api/config/reload", nil, "已重载配置") }},
-					d.PushButton{Text: "管理账号…", MinSize: d.Size{Width: 88, Height: 28}, OnClicked: u.onManageAccounts},
+					d.PushButton{Text: "重建连接池", MinSize: d.Size{Width: 92, Height: 30}, OnClicked: func() { u.doPost("api/pool/rebuild", nil, "已重建连接池") }},
+					d.PushButton{Text: "重载配置", MinSize: d.Size{Width: 84, Height: 30}, OnClicked: func() { u.doPost("api/config/reload", nil, "已重载配置") }},
+					d.PushButton{Text: "管理账号…", MinSize: d.Size{Width: 92, Height: 30}, OnClicked: u.onManageAccounts},
 				},
 			},
 		},
 	}
 
-	// 日志页
+	// ===== 页面：日志 =====
 	logPage := d.Composite{
-		Background: d.SolidColorBrush{Color: bg},
-		Layout:     d.VBox{Margins: d.Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}, Spacing: 8},
+		AssignTo: &u.pageLog,
+		Visible:  false,
+		Layout:   d.VBox{Margins: d.Margins{Left: 20, Top: 18, Right: 20, Bottom: 18}, Spacing: 10},
 		Children: []d.Widget{
 			d.Composite{
-				Layout: d.HBox{Spacing: 8, MarginsZero: true},
+				Layout: d.HBox{MarginsZero: true, Spacing: 8},
 				Children: []d.Widget{
+					d.Label{Text: "运行日志", Font: f13b, TextColor: txt},
 					d.HSpacer{},
-					d.PushButton{Text: "刷新日志", MinSize: d.Size{Width: 84, Height: 30}, OnClicked: u.refreshLog},
+					d.PushButton{Text: "刷新日志", MinSize: d.Size{Width: 88, Height: 30}, OnClicked: u.refreshLog},
 				},
 			},
 			d.TextEdit{AssignTo: &u.logEdit, ReadOnly: true, VScroll: true, Font: d.Font{Family: "Consolas", PointSize: 9}},
 		},
 	}
 
+	_, _, _ = blue, amber, divider
+
+	// ===== 主窗口：左右布局 =====
 	mw := d.MainWindow{
-		AssignTo:          &u.main,
-		Title:             "私有隧道 · 管理",
-		MinSize:           d.Size{Width: 860, Height: 600},
-		Size:    d.Size{Width: 1020, Height: 720},
-		Font:    f9,
-		Background:        d.SolidColorBrush{Color: bg},
-		Layout:            d.VBox{MarginsZero: true, SpacingZero: true},
+		AssignTo:    &u.main,
+		Title:       "私有隧道",
+		MinSize:     d.Size{Width: 940, Height: 620},
+		Size:        d.Size{Width: 1060, Height: 700},
+		Font:        f9,
+		Background:  d.SolidColorBrush{Color: appBg},
+		Layout:      d.HBox{MarginsZero: true, SpacingZero: true},
 		Children: []d.Widget{
-			header,
+			sidebar,
+			// 右侧：顶栏 + 分隔线 + 内容区
 			d.Composite{
-				Layout: d.VBox{Margins: d.Margins{Left: 12, Top: 10, Right: 12, Bottom: 0}, Spacing: 0},
+				Layout: d.VBox{MarginsZero: true, SpacingZero: true},
 				Children: []d.Widget{
-					d.TabWidget{
-						Pages: []d.TabPage{
-							{Title: "连接", Layout: d.VBox{MarginsZero: true}, Children: []d.Widget{connPage}},
-							{Title: "资产", Layout: d.VBox{MarginsZero: true}, Children: []d.Widget{assetPage}},
-							{Title: "端口转发", Layout: d.VBox{MarginsZero: true}, Children: []d.Widget{fwPage}},
-							{Title: "高级", Layout: d.VBox{MarginsZero: true}, Children: []d.Widget{advPage}},
-							{Title: "日志", Layout: d.VBox{MarginsZero: true}, Children: []d.Widget{logPage}},
-						},
+					topbar,
+					d.Composite{
+						Background: d.SolidColorBrush{Color: divider},
+						Layout:     d.HBox{MarginsZero: true, SpacingZero: true},
+						MinSize:    d.Size{Height: 1},
+						MaxSize:    d.Size{Height: 1},
+					},
+					d.Composite{
+						Layout: d.VBox{MarginsZero: true, SpacingZero: true},
+						Children: []d.Widget{connPage, assetPage, fwPage, advPage, logPage},
 					},
 				},
 			},
@@ -525,7 +594,28 @@ func (u *nativeUI) build() {
 			u.main.Hide()
 		}
 	})
-	_ = line
+
+	// 初始只显示第一页（通过导航列表选择，触发可见性切换）
+	u.setPage(0)
+}
+
+// onNavChanged 导航列表选择变化 → 切页。
+func (u *nativeUI) onNavChanged() {
+	if u.navList == nil {
+		return
+	}
+	u.setPage(u.navList.CurrentIndex())
+}
+
+// setPage 显示指定页，隐藏其他页。
+func (u *nativeUI) setPage(i int) {
+	all := []*walk.Composite{u.pageConn, u.pageAsset, u.pageFw, u.pageAdv, u.pageLog}
+	for k, p := range all {
+		if p == nil {
+			continue
+		}
+		p.SetVisible(k == i)
+	}
 }
 
 // startPolling 定时刷新状态。
@@ -600,7 +690,7 @@ func (u *nativeUI) render(st *stateResp) {
 	u.lblSite.SetText(st.ActiveName)
 	if u.lblAccount != nil {
 		if c.LoggedIn != "" {
-			u.lblAccount.SetText("已登录账号：" + c.LoggedIn)
+			u.lblAccount.SetText(c.LoggedIn)
 		} else {
 			u.lblAccount.SetText("未登录")
 		}

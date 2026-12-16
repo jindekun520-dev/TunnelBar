@@ -1,5 +1,13 @@
 # 更新日志
 
+## 3.2.4 — Windows 界面改为左右布局（侧栏导航）
+
+- 左右两栏：左侧白色侧栏（Logo「私有隧道 / Windows 客户端」+ 导航列表「连接状态/内网资产/端口转发/高级设置/运行日志」+ 底部账号卡与退出登录），右侧为顶栏 + 内容区。
+- 右侧顶栏：状态灯 + 当前环境 + 连接/断开/测试连通性/刷新；1px 分隔线。
+- 内容区按导航切换显示（ListBox 选中高亮）；概览为 5 张统计卡，资产/转发为表格页，高级/日志各自成页。
+- 页面更清爽：去掉 Tab 标签栏，改为侧栏选择；每页有标题（概览/切换环境/内网资产/端口转发/高级设置/运行日志）。
+- 版本 3.2.4
+
 ## 3.2.3 — 修复 Windows 原生界面启动 panic（send on closed channel）
 
 - 根因：walk 的窗口布局后台 goroutine 在窗口 Dispose 后 channel 被关闭；3.2.2 用 `Visible:false` + `SuspendedUntilRun` 让主窗口先建后显，触发 walk 布局 performer 的 closed channel panic。
