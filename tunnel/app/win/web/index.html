@@ -553,6 +553,7 @@ function buildConn(){
   $("page-actions").innerHTML =
     '<span class="tag '+c.cls+'"><span class="dot '+(c.dot||"")+'"></span>'+c.t+'</span>'
     + '<span class="tag tag-info">环境：'+esc(active)+'</span>'
+    + '<span class="tag '+(cfg.tunEnabled? 'tag-ok':'tag-gray')+'">TUN '+(cfg.tunEnabled? '开':'关')+'</span>'
     + '<button class="btn btn-primary" id="a-conn">连接</button>'
     + '<button class="btn" id="a-disc">断开</button>'
     + '<button class="btn" id="a-test">测试连通性</button>'
@@ -819,6 +820,9 @@ function renderAdv(){
   $("page").innerHTML =
     (ST.tunError? '<div class="alert alert-err">TUN 启动失败：'+esc(ST.tunError)+'</div>':'')
     + '<div class="card"><div class="card-title">TUN 全局直连</div><div class="card-desc">开启后本机可直接访问当前环境的内网网段（需要管理员权限的 WinTUN 驱动）</div>'
+      + (ST.isAdmin
+          ? '<div class="alert alert-ok" style="margin-bottom:12px">已以管理员身份运行，可以使用 TUN 模式</div>'
+          : '<div class="alert alert-warn" style="margin-bottom:12px">当前未以管理员身份运行，开启 TUN 会失败。请右键「私有隧道」图标选择「以管理员身份运行」（或在快捷方式属性 → 兼容性里勾选「以管理员身份运行此程序」）。</div>')
       + '<div class="switch-row"><div><div class="name">启用 TUN 模式</div><div class="desc">网段跟随当前环境：'+routes+'</div></div>'
       + '<div class="switch'+(cfg.tunEnabled?" on":"")+'" id="sw-tun"></div></div></div>'
     + '<div class="card"><div class="card-title">启动与连接池</div><div class="card-desc">开机自启后随 Windows 登录自动连接；连接池大小 '+((cfg&&cfg.pool)||"—")+'</div>'
@@ -831,6 +835,7 @@ function renderAdv(){
     + accountCardHTML();
   $("sw-tun").onclick = async ()=>{
     const on = !$("sw-tun").classList.contains("on");
+    if(on && !ST.isAdmin){ toast("未以管理员身份运行，无法开启 TUN。请右键程序图标「以管理员身份运行」后重试","warn"); return; }
     try{ await api("api/tun",{on}); toast(on?"TUN 已开启，正在重连":"TUN 已关闭"); }
     catch(e){ toast(e.message,"err"); }
     await refreshState(); renderAdv();

@@ -134,6 +134,7 @@ type stateResp struct {
 	HasAdmin   bool          `json:"hasAdmin"` // 是否已存管理密码
 	TunError   string        `json:"tunError,omitempty"`
 	Version    string        `json:"version"`
+	IsAdmin    bool          `json:"isAdmin"` // 当前进程是否管理员权限（TUN 必需）
 }
 
 func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +161,7 @@ func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
 		ConfigPath: filepath.Join(cfg.dir, "config.json"),
 		HasAdmin:   a.creds.get("admin-password") != "",
 		Version:    versionTag,
+		IsAdmin:    isAdmin(),
 	}
 	if cfg.TunEnabled && (st == nil || st.Tun == nil) {
 		resp.TunError = lastTunError(cfg.dir)
