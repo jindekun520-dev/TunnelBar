@@ -492,10 +492,8 @@ func (u *nativeUI) build() {
 		AssignTo:          &u.main,
 		Title:             "私有隧道 · 管理",
 		MinSize:           d.Size{Width: 860, Height: 600},
-		Size:              d.Size{Width: 1020, Height: 720},
-		Visible:           false,
-		SuspendedUntilRun: true,
-		Font:              f9,
+		Size:    d.Size{Width: 1020, Height: 720},
+		Font:    f9,
 		Background:        d.SolidColorBrush{Color: bg},
 		Layout:            d.VBox{MarginsZero: true, SpacingZero: true},
 		Children: []d.Widget{

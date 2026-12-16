@@ -52,7 +52,7 @@ func recoverAndLog(where string) {
 	if r := recover(); r != nil {
 		alog("PANIC at %s: %v\n%s", where, r, string(debug.Stack()))
 		if msgBox != nil {
-			msgBox("私有隧道启动失败", fmt.Sprintf("%s: %v", where, r))
+			msgBox("私有隧道出错", fmt.Sprintf("%s: %v\n\n详情已写入 %s", where, r, appLogPath))
 		}
 	}
 }

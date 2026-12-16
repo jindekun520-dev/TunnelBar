@@ -122,16 +122,8 @@ func runNativeUI(a *app, api *apiClient) {
 	walk.App().SetOrganizationName("TunnelBar")
 	walk.App().SetProductName("私有隧道")
 
-	ui := &nativeUI{api: api}
-	ui.build() // 创建主窗口（先隐藏，登录后才显示）
-	alog("主窗口已创建")
-
-	// 托盘图标
-	setupTray(ui.main, ui, a)
-	alog("托盘已创建")
-
-	// 启动时若未登录，先弹登录窗口（未登录不显示主界面）
-	if !ui.isLoggedIn() {
+	// 启动时若未登录，先弹登录窗口（此时主窗口还没创建，不会露在弹窗后面）
+	if !a.cfgLoggedIn(api) {
 		alog("未登录，弹出登录窗口")
 		if !runLoginNative(api) {
 			alog("用户取消登录，退出")
@@ -139,7 +131,15 @@ func runNativeUI(a *app, api *apiClient) {
 		}
 		alog("登录成功")
 	}
-	alog("显示主窗口并进入消息循环")
+
+	// 登录后才创建主窗口 + 托盘
+	ui := &nativeUI{api: api}
+	ui.build()
+	alog("主窗口已创建")
+	setupTray(ui.main, ui, a)
+	alog("托盘已创建")
+
+	alog("进入消息循环")
 	ui.showAndRun()
 }
 
@@ -176,4 +176,11 @@ func setupTray(mw *walk.MainWindow, ui *nativeUI, a *app) {
 
 	_ = ni.SetVisible(true)
 	ui.tray = ni
+}
+
+// cfgLoggedIn 判断当前是否已登录（读配置里的 loggedInUser）。
+func (a *app) cfgLoggedIn(_ *apiClient) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.LoggedIn != ""
 }

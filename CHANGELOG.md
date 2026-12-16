@@ -1,5 +1,12 @@
 # 更新日志
 
+## 3.2.3 — 修复 Windows 原生界面启动 panic（send on closed channel）
+
+- 根因：walk 的窗口布局后台 goroutine 在窗口 Dispose 后 channel 被关闭；3.2.2 用 `Visible:false` + `SuspendedUntilRun` 让主窗口先建后显，触发 walk 布局 performer 的 closed channel panic。
+- 改回已验证的顺序：未登录先弹登录窗口，登录成功后才创建主窗口与托盘（不做「先建隐藏主窗口再 Show」）。
+- panic 弹窗改为「私有隧道出错」并附带 app.log 路径。
+- 版本 3.2.3
+
 ## 3.2.2 — Windows 原生界面重做（卡片式浅色主题）
 
 - 界面整体重做：卡片式浅色布局（浅灰底 + 白卡片 + 细边框），统一 Microsoft YaHei UI 字体，状态用红/黄/绿文字指示灯。
