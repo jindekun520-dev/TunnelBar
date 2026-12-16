@@ -51,11 +51,11 @@ func alog(format string, args ...interface{}) {
 func recoverAndLog(where string) {
 	if r := recover(); r != nil {
 		alog("PANIC at %s: %v\n%s", where, r, string(debug.Stack()))
-		if msgBox != nil {
-			msgBox("私有隧道出错", fmt.Sprintf("%s: %v\n\n详情已写入 %s", where, r, appLogPath))
+		if msgBoxFn != nil {
+			msgBoxFn("私有隧道出错", fmt.Sprintf("%s: %v\n\n详情已写入 %s", where, r, appLogPath))
 		}
 	}
 }
 
-// msgBox 在 main 里注入（避免 logging.go 依赖 walk）。
-var msgBox func(title, text string)
+// msgBoxFn 由 tray.go 注入实现（避免 logging.go 依赖 UI 细节）。
+var msgBoxFn func(title, text string)

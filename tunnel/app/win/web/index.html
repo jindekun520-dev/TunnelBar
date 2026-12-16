@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>私有隧道</title>
+<style>
+/* ═══ 设计令牌 ═══
+   主色 #165DFF 成功 #00B42A 警告 #FF7D00 错误 #F53F3F
+   背景 #F7F8FA 卡片 #FFFFFF 主文字 #1D2129 次文字 #86909C 分割线 #E5E6EB */
+:root{
+  --primary:#165DFF;
+  --primary-hover:#3E7BFF;
+  --primary-active:#0E42D2;
+  --primary-bg:#E8F3FF;
+  --primary-light:#BEDAFF;
+  --ok:#00B42A;
+  --ok-bg:#E8FFEA;
+  --warn:#FF7D00;
+  --warn-bg:#FFF3E8;
+  --err:#F53F3F;
+  --err-bg:#FFECE8;
+  --text:#1D2129;
+  --text2:#4E5969;
+  --text3:#86909C;
+  --border:#E5E6EB;
+  --bg:#F7F8FA;
+  --card:#FFFFFF;
+  --shadow:0 1px 4px rgba(29,33,41,.06);
+  --shadow-hover:0 4px 10px rgba(29,33,41,.10);
+  --radius:10px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font:14px/1.6 Inter,"Microsoft YaHei","PingFang SC",sans-serif;
+  color:var(--text);background:var(--bg);overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+.hidden{display:none!important}
+
+/* ═══ 布局 ═══ */
+.layout{display:flex;height:100vh}
+.sidebar{
+  width:216px;flex:none;background:var(--card);
+  border-right:1px solid var(--border);
+  display:flex;flex-direction:column;padding:20px 12px 16px;
+}
+.main{flex:1;display:flex;flex-direction:column;overflow:auto;padding:24px 28px 32px}
+
+/* ── 侧边栏 ── */
+.brand{display:flex;align-items:center;gap:11px;padding:2px 10px 18px;border-bottom:1px solid var(--border);margin-bottom:12px}
+.brand-mark{
+  width:36px;height:36px;flex:none;border-radius:9px;background:var(--primary);
+  color:#fff;display:flex;align-items:center;justify-content:center;font-size:17px;
+}
+.brand-name{font-size:15px;font-weight:600;line-height:1.3}
+.brand-sub{font-size:12px;color:var(--text3);line-height:1.3}
+.nav-item{
+  position:relative;display:flex;align-items:center;gap:10px;
+  padding:10px 12px;border-radius:8px;color:var(--text2);
+  cursor:pointer;margin-bottom:4px;user-select:none;transition:background .15s,color .15s;
+}
+.nav-item svg{width:16px;height:16px;flex:none}
+.nav-item:hover{background:var(--bg);color:var(--text)}
+.nav-item.active{background:var(--primary-bg);color:var(--primary);font-weight:500}
+.nav-item.active::before{
+  content:"";position:absolute;left:-12px;top:20%;height:60%;width:3px;
+  background:var(--primary);border-radius:0 3px 3px 0;
+}
+.sidebar-foot{margin-top:auto;border-top:1px solid var(--border);padding-top:14px}
+.user-chip{display:flex;align-items:center;gap:8px;padding:4px 10px;margin-bottom:10px;font-size:13px;color:var(--text2)}
+.user-chip .dot{flex:none}
+.ver{font-size:11px;color:var(--text3);padding:0 10px;margin-bottom:10px}
+
+/* ── 页头 ── */
+.page-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px;flex:none}
+.page-head h2{font-size:19px;font-weight:600}
+.page-sub{color:var(--text3);font-size:13px;margin-top:3px}
+.page-actions{display:flex;align-items:center;gap:10px;flex:none}
+
+/* ═══ 组件 ═══ */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:32px;padding:0 15px;border-radius:6px;font-size:13px;cursor:pointer;
+  border:1px solid var(--border);background:var(--card);color:var(--text);
+  transition:all .15s;user-select:none;white-space:nowrap;
+}
+.btn svg{width:14px;height:14px}
+.btn:hover{border-color:var(--primary-light);color:var(--primary);background:var(--primary-bg)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{background:#F2F3F5;border-color:var(--border);color:#C9CDD4;cursor:not-allowed;transform:none}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-primary:hover{background:var(--primary-hover);border-color:var(--primary-hover);color:#fff}
+.btn-primary:active{background:var(--primary-active);border-color:var(--primary-active)}
+.btn-primary:disabled{background:#94BFFF;border-color:#94BFFF;color:#fff}
+.btn-danger{color:var(--err)}
+.btn-danger:hover{background:var(--err-bg);border-color:#FDCDC5;color:var(--err)}
+.btn-ghost-danger{background:transparent}
+.btn-block{width:100%}
+.btn-lg{height:40px;font-size:15px;border-radius:8px}
+
+.tag{
+  display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 12px;
+  border-radius:999px;font-size:12px;border:1px solid transparent;
+}
+.tag .dot{width:6px;height:6px}
+.tag-ok{background:var(--ok-bg);color:var(--ok);border-color:#AFF0B5}
+.tag-err{background:var(--err-bg);color:var(--err);border-color:#FDCDC5}
+.tag-warn{background:var(--warn-bg);color:var(--warn);border-color:#FFE4BA}
+.tag-info{background:var(--primary-bg);color:var(--primary);border-color:var(--primary-light)}
+.tag-gray{background:#F2F3F5;color:var(--text3);border-color:var(--border)}
+
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#C9CDD4;flex:none}
+.dot-ok{background:var(--ok)}
+.dot-breathe{animation:breathe 2.6s ease-in-out infinite}
+@keyframes breathe{
+  0%,100%{box-shadow:0 0 0 0 rgba(0,180,42,.30)}
+  50%{box-shadow:0 0 0 5px rgba(0,180,42,0)}
+}
+.dot-err{background:var(--err);animation:breatheE 2.6s ease-in-out infinite}
+@keyframes breatheE{
+  0%,100%{box-shadow:0 0 0 0 rgba(245,63,63,.30)}
+  50%{box-shadow:0 0 0 5px rgba(245,63,63,0)}
+}
+
+.spin{
+  width:14px;height:14px;flex:none;border-radius:50%;
+  border:2px solid var(--primary-light);border-top-color:var(--primary);
+  animation:rot .7s linear infinite;
+}
+.spin-lg{width:26px;height:26px;border-width:3px}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+.card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+  padding:20px 24px;margin-bottom:16px;box-shadow:var(--shadow);
+  transition:box-shadow .2s,transform .2s;
+  animation:fadeIn .25s ease;
+}
+.card.hoverable:hover{box-shadow:var(--shadow-hover);transform:translateY(-2px)}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+.card-title{font-size:15px;font-weight:600;margin-bottom:4px}
+.card-desc{font-size:12px;color:var(--text3);margin-bottom:16px}
+
+/* 指标卡 */
+.stat-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:16px;margin-bottom:16px}
+.stat-card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--radius);
+  padding:18px 20px;box-shadow:var(--shadow);transition:box-shadow .2s,transform .2s;
+  animation:fadeIn .25s ease;
+}
+.stat-card:hover{box-shadow:var(--shadow-hover);transform:translateY(-2px)}
+.stat-label{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text3)}
+.stat-value{font-size:26px;font-weight:700;margin-top:8px;font-variant-numeric:tabular-nums;line-height:1.2;transition:color .3s}
+.stat-value small{font-size:12px;font-weight:400;color:var(--text3);margin-left:2px}
+.stat-value.v-ok{color:var(--ok)}
+.stat-value.v-err{color:var(--err)}
+.stat-value.v-warn{color:var(--warn)}
+
+/* 环境切换 */
+.site-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.site-btn{
+  border:1px solid var(--border);border-radius:8px;padding:14px 16px;cursor:pointer;
+  background:var(--card);text-align:left;transition:all .15s;display:flex;align-items:center;gap:12px;
+}
+.site-btn:hover{border-color:var(--primary-light);box-shadow:var(--shadow)}
+.site-btn:active{transform:translateY(1px)}
+.site-btn.active{border-color:var(--primary);background:var(--primary-bg)}
+.site-btn.disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+.site-dot{width:9px;height:9px;border-radius:50%;background:#C9CDD4;flex:none}
+.site-btn.active .site-dot{background:var(--primary)}
+.site-name{font-weight:600;font-size:14px}
+.site-meta{font-size:12px;color:var(--text3);margin-top:2px}
+.site-btn .spin{margin-left:auto}
+
+/* 表格 */
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{
+  background:#F7F8FA;text-align:left;padding:10px 14px;font-weight:500;
+  color:var(--text2);border-bottom:1px solid var(--border);white-space:nowrap;
+}
+.tbl td{padding:10px 14px;border-bottom:1px solid var(--border);color:var(--text)}
+.tbl tbody tr{transition:background .12s}
+.tbl tbody tr:hover td{background:var(--primary-bg)}
+.tbl .mono{font-family:Consolas,Menlo,monospace;font-size:12.5px}
+.empty{padding:36px 0;text-align:center;color:var(--text3);font-size:13px}
+
+.link-btn{background:none;border:none;color:var(--primary);cursor:pointer;font-size:13px;padding:0 4px}
+.link-btn:hover{text-decoration:underline}
+.link-btn.danger{color:var(--err)}
+
+/* 表单 */
+.field{margin-bottom:14px}
+.field label{display:block;font-size:13px;color:var(--text2);margin-bottom:6px}
+.field label b{color:var(--err);font-weight:400;margin-left:2px}
+.inp{
+  width:100%;height:32px;border:1px solid var(--border);border-radius:6px;
+  padding:0 11px;font-size:13px;outline:none;background:var(--card);
+  color:var(--text);transition:all .15s;font-family:inherit;
+}
+textarea.inp{height:auto;min-height:60px;padding:7px 11px;resize:vertical}
+.inp:focus{border-color:var(--primary);box-shadow:0 0 0 2.5px rgba(22,93,255,.10)}
+.inp::placeholder{color:#C9CDD4}
+select.inp{cursor:pointer}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+
+/* 开关 */
+.switch{
+  position:relative;width:40px;height:20px;border-radius:999px;background:#C9CDD4;
+  cursor:pointer;flex:none;transition:background .2s;
+}
+.switch::after{
+  content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.2);transition:left .2s;
+}
+.switch.on{background:var(--primary)}
+.switch.on::after{left:22px}
+.switch-row{display:flex;align-items:center;justify-content:space-between;padding:6px 0}
+.switch-row .name{font-size:14px;font-weight:500}
+.switch-row .desc{font-size:12px;color:var(--text3);margin-top:2px}
+
+/* 告警条 */
+.alert{padding:9px 14px;border-radius:6px;font-size:13px;margin-bottom:14px;display:flex;gap:8px;align-items:flex-start;animation:fadeIn .25s}
+.alert-err{background:var(--err-bg);border:1px solid #FDCDC5;color:var(--err)}
+.alert-warn{background:var(--warn-bg);border:1px solid #FFE4BA;color:#D25F00}
+.alert-info{background:var(--primary-bg);border:1px solid var(--primary-light);color:var(--primary)}
+.alert-ok{background:var(--ok-bg);border:1px solid #AFF0B5;color:var(--ok)}
+
+/* 徽标（网段等） */
+.chip{
+  display:inline-block;background:var(--bg);border:1px solid var(--border);border-radius:4px;
+  padding:1px 8px;font-size:12px;color:var(--text2);margin:2px 6px 2px 0;
+  font-family:Consolas,Menlo,monospace;
+}
+
+/* 日志 */
+.log-pre{
+  background:#F7F8FA;border:1px solid var(--border);border-radius:6px;padding:14px;
+  font:12px/1.7 Consolas,Menlo,monospace;white-space:pre-wrap;word-break:break-all;
+  max-height:calc(100vh - 250px);overflow:auto;color:var(--text2);
+}
+
+/* 弹窗 */
+.modal-mask{
+  position:fixed;inset:0;background:rgba(29,33,41,.45);z-index:100;
+  display:flex;align-items:flex-start;justify-content:center;padding:60px 16px;
+  animation:fadeIn .18s;overflow:auto;
+}
+.modal{
+  background:var(--card);border-radius:10px;width:480px;max-width:100%;
+  box-shadow:0 8px 30px rgba(29,33,41,.16);animation:pop .2s ease;
+}
+@keyframes pop{from{opacity:0;transform:translateY(-8px) scale(.98)}to{opacity:1;transform:none}}
+.modal-head{padding:16px 24px;font-size:15px;font-weight:600;border-bottom:1px solid var(--border)}
+.modal-body{padding:20px 24px;max-height:60vh;overflow:auto}
+.modal-foot{padding:14px 24px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:10px}
+
+/* Toast */
+.msg-root{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:10px;align-items:center}
+.msg{
+  background:var(--card);border:1px solid var(--border);border-radius:8px;
+  box-shadow:var(--shadow-hover);padding:9px 16px;font-size:13px;
+  display:flex;gap:9px;align-items:center;animation:pop .2s;
+}
+.msg .dot{width:7px;height:7px}
+.msg-ok .dot{background:var(--ok)}
+.msg-err .dot{background:var(--err)}
+.msg-warn .dot{background:var(--warn)}
+
+/* 登录页 */
+.login-wrap{
+  height:100vh;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(180deg,#EDF3FF 0%,var(--bg) 45%);
+}
+.login-card{
+  width:400px;background:var(--card);border:1px solid var(--border);border-radius:12px;
+  padding:44px 40px;box-shadow:0 6px 24px rgba(29,33,41,.08);animation:pop .25s ease;
+}
+.login-logo{
+  width:52px;height:52px;border-radius:12px;background:var(--primary);color:#fff;
+  display:flex;align-items:center;justify-content:center;font-size:24px;margin:0 auto 16px;
+}
+.login-card h1{font-size:20px;font-weight:600;text-align:center}
+.login-sub{text-align:center;color:var(--text3);font-size:13px;margin:6px 0 26px}
+.login-err{
+  background:var(--err-bg);border:1px solid #FDCDC5;color:var(--err);
+  border-radius:6px;padding:8px 12px;font-size:12.5px;margin-bottom:14px;animation:fadeIn .2s;
+}
+.login-foot{text-align:center;color:var(--text3);font-size:11px;margin-top:18px}
+</style>
+</head>
+<body>
+
+<!-- ═══ 登录 ═══ -->
+<div id="login" class="login-wrap hidden">
+  <div class="login-card">
+    <div class="login-logo">◆</div>
+    <h1>私有隧道</h1>
+    <p class="login-sub">登录后连接企业内网环境</p>
+    <div id="li-err" class="login-err hidden"></div>
+    <div class="field"><label>账号</label><input id="li-user" class="inp" placeholder="请输入账号" autocomplete="off"></div>
+    <div class="field"><label>密码</label><input id="li-pass" class="inp" type="password" placeholder="请输入密码"></div>
+    <button id="li-btn" class="btn btn-primary btn-lg btn-block" style="margin-top:8px">登 录</button>
+    <p class="login-foot">私有隧道 · Windows 客户端</p>
+  </div>
+</div>
+
+<!-- ═══ 主界面 ═══ -->
+<div id="app" class="layout hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">◆</div>
+      <div>
+        <div class="brand-name">私有隧道</div>
+        <div class="brand-sub">Windows 客户端</div>
+      </div>
+    </div>
+    <nav id="nav"></nav>
+    <div class="sidebar-foot">
+      <div class="ver" id="ver-tag"></div>
+      <div class="user-chip"><span class="dot dot-ok"></span><span id="whoami">—</span></div>
+      <button class="btn btn-block btn-ghost-danger btn-danger" id="btn-logout">退出登录</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="page-head">
+      <div>
+        <h2 id="page-title">连接状态</h2>
+        <p id="page-sub" class="page-sub"></p>
+      </div>
+      <div class="page-actions" id="page-actions"></div>
+    </header>
+    <section id="page"></section>
+  </main>
+</div>
+
+<div id="modal-root"></div>
+<div id="msg-root" class="msg-root"></div>
+
+<script>
+"use strict";
+/* ═══════════ 工具 ═══════════ */
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const NBSP = "&nbsp;";
+
+function fmtBytes(n){
+  if(n==null) return "—";
+  if(n < 1024) return n + " B";
+  let v = n / 1024;
+  for(const k of ["KB","MB","GB","TB"]){
+    if(v < 1024) return v.toFixed(v<10?1:0) + " " + k;
+    v /= 1024;
+  }
+  return v.toFixed(1) + " PB";
+}
+function fmtUptime(s){
+  if(!s||s<0) return "—";
+  const h=Math.floor(s/3600), m=Math.floor(s%3600/60);
+  return (h? h+"h ":"") + m + "m";
+}
+function toast(text, type){
+  type = type||"ok";
+  const el = document.createElement("div");
+  el.className = "msg msg-"+type;
+  el.innerHTML = '<span class="dot"></span>' + esc(text);
+  $("msg-root").appendChild(el);
+  setTimeout(()=>{ el.style.opacity="0"; el.style.transition="opacity .25s"; setTimeout(()=>el.remove(),260); }, 2400);
+}
+async function api(path, body){
+  const opt = body!==undefined
+    ? {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}
+    : {};
+  const r = await fetch(path, opt);
+  if(r.status === 401){ showLogin(); throw new Error("请先登录"); }
+  const j = await r.json();
+  if(!j.ok && j.error) throw new Error(j.error);
+  return j;
+}
+
+/* 弹窗 */
+function modal(title, bodyHTML, buttons){
+  const root = $("modal-root");
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  const foot = (buttons||[]).map((b,i)=>'<button id="mb'+i+'" class="btn '+(b.cls||"")+'">'+esc(b.text)+'</button>').join("");
+  mask.innerHTML = '<div class="modal"><div class="modal-head">'+esc(title)+'</div><div class="modal-body">'+bodyHTML+'</div><div class="modal-foot">'+foot+'</div></div>';
+  root.appendChild(mask);
+  const close = ()=>mask.remove();
+  (buttons||[]).forEach((b,i)=>{
+    $("mb"+i).onclick = async ()=>{
+      if(b.onClick){ const keep = await b.onClick(); if(keep) return; }
+      close();
+    };
+  });
+  mask.addEventListener("mousedown", e=>{ if(e.target===mask) close(); });
+  return {mask, close};
+}
+function confirmModal(text, onYes, danger){
+  modal("确认操作", '<p style="font-size:13px;color:var(--text2)">'+esc(text)+'</p>', [
+    {text:"取消"},
+    {text:"确认", cls: danger? "btn-danger" : "btn-primary", onClick:onYes},
+  ]);
+}
+function genPass(){
+  const c="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  let s=""; const a=new Uint8Array(12); crypto.getRandomValues(a);
+  for(const x of a) s += c[x % c.length];
+  return s;
+}
+
+/* ═══════════ 导航 ═══════════ */
+const svg = p => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+p+'</svg>';
+const ICONS = {
+  conn:  svg('<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
+  assets:svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'),
+  fwd:   svg('<path d="M4 7h13M14 3l4 4-4 4"/><path d="M20 17H7M10 13l-4 4 4 4"/>'),
+  adv:   svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h0a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h0a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v0a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/>'),
+  logs:  svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/>'),
+};
+const NAV = [
+  {key:"conn",   name:"连接状态", icon:ICONS.conn,   sub:"实时查看隧道连接状态"},
+  {key:"assets", name:"内网资产", icon:ICONS.assets, sub:"一键打开或唤醒内网服务"},
+  {key:"fwd",    name:"端口转发", icon:ICONS.fwd,    sub:"把内网端口映射到本机访问"},
+  {key:"adv",    name:"高级设置", icon:ICONS.adv,    sub:"TUN、开机自启、连接池与账号管理"},
+  {key:"logs",   name:"运行日志", icon:ICONS.logs,   sub:"client.exe 运行日志"},
+];
+
+let ST = null;          // 最近一次 /api/state
+let page = "conn";      // 当前页
+let adminPass = null;   // 已解锁的管理密码（内存，不落盘）
+let autoLog = false;    // 日志自动刷新
+let logTimer = null;
+let switchingSite = "";
+
+/* ═══════════ 登录门禁 ═══════════ */
+function showLogin(){
+  adminPass = null;
+  $("app").classList.add("hidden");
+  $("login").classList.remove("hidden");
+  if($("li-user").value === "" && !$("li-user").dataset.touched){
+    setTimeout(()=>$("li-user").focus(), 60);
+  }
+}
+async function doLogin(){
+  const u = $("li-user").value.trim(), p = $("li-pass").value;
+  const btn = $("li-btn");
+  $("li-user").dataset.touched = "1";
+  if(!u || !p){ return showLoginErr("请输入账号和密码"); }
+  btn.disabled = true; btn.textContent = "登录中…";
+  try{
+    await api("api/account/login", {user:u, pass:p});
+    adminPass = null;
+    await refreshState();
+    $("login").classList.add("hidden");
+    $("app").classList.remove("hidden");
+    setPage(page==="conn"?"conn":page);
+    toast("登录成功，欢迎 " + u);
+  }catch(e){
+    if(e.message!=="请先登录") showLoginErr(e.message);
+  }finally{
+    btn.disabled = false; btn.textContent = "登 录";
+  }
+}
+function showLoginErr(t){
+  const el = $("li-err");
+  el.textContent = t;
+  el.classList.remove("hidden");
+}
+
+/* ═══════════ 状态轮询 ═══════════ */
+async function refreshState(){
+  try{
+    const r = await fetch("api/state");
+    if(r.status === 401){ showLogin(); return; }
+    ST = await r.json();
+  }catch(e){ return; }
+  // 登录门禁：服务端说没登录，就只显示登录页
+  if(!ST.config || !ST.config.loggedInUser){ showLogin(); return; }
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("whoami").textContent = ST.config.loggedInUser;
+  $("ver-tag").textContent = ST.version ? "v" + ST.version.replace(/^v/,"") : "";
+  if(page === "conn") renderConn();
+}
+function siteAllowed(s){
+  const auth = (ST && ST.config && ST.config.authorizedSites) || [];
+  if(!auth.length) return true;
+  return auth.indexOf(s.siteID) >= 0;
+}
+
+/* ═══════════ 页面框架 ═══════════ */
+function buildNav(){
+  $("nav").innerHTML = NAV.map(n =>
+    '<div class="nav-item'+(n.key===page?" active":"")+'" data-key="'+n.key+'">'+n.icon+'<span>'+n.name+'</span></div>'
+  ).join("");
+  document.querySelectorAll(".nav-item").forEach(el=>{
+    el.onclick = ()=> setPage(el.dataset.key);
+  });
+}
+function setPage(key){
+  page = key;
+  const meta = NAV.find(n=>n.key===key) || NAV[0];
+  $("page-title").textContent = meta.name;
+  $("page-sub").textContent = meta.sub;
+  buildNav();
+  stopLogTimer();
+  if(key==="conn")   renderConn();
+  if(key==="assets") renderAssets();
+  if(key==="fwd")    renderFwd();
+  if(key==="adv")    renderAdv();
+  if(key==="logs")   renderLogs();
+}
+
+/* ═══════════ 连接状态 ═══════════ */
+function connStatus(){
+  if(!ST) return {t:"加载中", cls:"tag-gray", v:"—", vc:""};
+  const st = ST.status;
+  if(ST.running && st && st.ready) return {t:"已连接", cls:"tag-ok", v:"已连接", vc:"v-ok", dot:"dot-ok dot-breathe"};
+  if(ST.running) return {t:"连接中", cls:"tag-warn", v:"连接中", vc:"v-warn", dot:"dot-err"};
+  return {t:"未连接", cls:"tag-gray", v:"未连接", vc:"", dot:""};
+}
+function renderConn(){
+  const c = connStatus();
+  const st = ST && ST.status;
+  let lat = null;
+  if(st && st.pool){
+    const al = st.pool.filter(p=>p.alive && p.rtt_ms>0);
+    if(al.length) lat = al.reduce((a,p)=>a+p.rtt_ms,0)/al.length;
+  }
+  const cfg = ST.config;
+  const active = cfg ? cfg.activeSite : "";
+  const tunOn = cfg && cfg.tunEnabled;
+
+  $("page-actions").innerHTML =
+    '<span class="tag '+c.cls+'"><span class="dot '+(c.dot||"")+'"></span>'+c.t+'</span>'
+    + '<span class="tag tag-info">环境：'+esc(active||"—")+'</span>'
+    + '<button class="btn btn-primary" id="a-conn">连接</button>'
+    + '<button class="btn" id="a-disc">断开</button>'
+    + '<button class="btn" id="a-test">测试连通性</button>'
+    + '<button class="btn" id="a-refresh">刷新</button>';
+  $("a-conn").onclick  = doConnect;
+  $("a-disc").onclick  = doDisconnect;
+  $("a-test").onclick  = doTest;
+  $("a-refresh").onclick = async e=>{ e.target.innerHTML='<span class="spin"></span>'; await refreshState(); };
+
+  const site = cfg ? (cfg.sites||[]).find(s=>s.name===active) : null;
+  let html = '<div class="stat-grid">'
+    + '<div class="stat-card"><div class="stat-label"><span class="dot '+(c.dot||"")+'"></span>隧道状态</div><div class="stat-value '+c.vc+'" id="sv-status">'+c.v+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">连接池</div><div class="stat-value">'+(st? st.pool_alive+" / "+st.pool_total : "—")+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">活跃流</div><div class="stat-value">'+(st? st.active : "—")+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">流量 收 / 发</div><div class="stat-value" style="font-size:17px;white-space:nowrap">'+(st? fmtBytes(st.rx_bytes)+' <small>/</small> '+fmtBytes(st.tx_bytes) : "—")+'</div></div>'
+    + '<div class="stat-card"><div class="stat-label">延迟</div><div class="stat-value">'+(lat!=null? Math.round(lat)+' <small>ms</small>' : "—")+'</div></div>'
+    + '</div>';
+
+  if(ST.tunError) html += '<div class="alert alert-err">TUN 启动失败：'+esc(ST.tunError)+'</div>';
+  else if(st && st.last_error) html += '<div class="alert alert-warn">最近错误：'+esc(st.last_error)+'</div>';
+  else if(ST.running && !(st&&st.ready)) html += '<div class="alert alert-info">隧道正在建立连接，请稍候…</div>';
+
+  if(tunOn && st && st.tun && st.tun.enabled){
+    html += '<div class="card hoverable"><div class="card-title">TUN 全局直连</div><div class="card-desc">已接管以下网段（当前环境专用，不串台）</div>'
+      + '<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
+      + '<span class="tag tag-ok"><span class="dot dot-ok"></span>运行中</span>'
+      + (st.tun.routes||[]).map(r=>'<span class="chip">'+esc(r)+'</span>').join("")
+      + '<span class="stat-label" style="margin-left:auto">TCP '+(st.tun.tcp_active||0)+'/'+(st.tun.tcp_total||0)+' · UDP '+(st.tun.udp_active||0)+'/'+(st.tun.udp_total||0)+'</span>'
+      + '</div></div>';
+  }
+
+  const sites = (cfg && cfg.sites) || [];
+  html += '<div class="card"><div class="card-title">环境切换</div><div class="card-desc">当前账号有权限的网络，点击即切换并重连</div><div class="site-list">'
+    + sites.map(s=>{
+        const ok = siteAllowed(s);
+        const on = s.name===active;
+        return '<button class="site-btn'+(on?" active":"")+(ok?"":" disabled")+'" data-site="'+esc(s.name)+'">'
+          + '<span class="site-dot'+(on?'':'')+'"></span>'
+          + '<span><div class="site-name">'+esc(s.name)+(on?' <span class="tag tag-info" style="height:20px;margin-left:4px">当前</span>':'')+'</div>'
+          + '<div class="site-meta">'+(ok? esc(s.relay||"") : "无权限")+'</div></span>'
+          + (switchingSite===s.name?'<span class="spin"></span>':'')
+          + '</button>';
+      }).join("")
+    + '</div></div>';
+  $("page").innerHTML = html;
+  document.querySelectorAll(".site-btn").forEach(el=>{
+    el.onclick = ()=> switchSite(el.dataset.site, el);
+  });
+}
+async function doConnect(){
+  try{ await api("api/connect"); toast("连接指令已发出"); }
+  catch(e){ if(e.message!=="请先登录") toast(e.message,"err"); }
+  refreshState();
+}
+async function doDisconnect(){
+  try{ await api("api/disconnect"); toast("已断开"); }
+  catch(e){ if(e.message!=="请先登录") toast(e.message,"err"); }
+  refreshState();
+}
+async function doTest(){
+  const btn = $("a-test");
+  if(btn){ btn.disabled = true; btn.innerHTML = '<span class="spin"></span>测试中'; }
+  try{
+    const r = await api("api/test");
+    toast("连通正常 · " + r.target + " · " + r.ms + " ms");
+  }catch(e){ if(e.message!=="请先登录") toast(e.message,"err"); }
+  refreshState();
+}
+async function switchSite(name, el){
+  if(switchingSite) return;
+  switchingSite = name;
+  renderConn(); // 立即显示加载圈
+  try{
+    await api("api/site", {name});
+    toast("已切换到 " + name);
+  }catch(e){ toast(e.message,"err"); }
+  switchingSite = "";
+  await refreshState();
+}
+
+/* ═══════════ 内网资产 ═══════════ */
+const SCHEMES = ["https","http","ssh","rdp","vnc","smb"];
+function renderAssets(){
+  $("page-actions").innerHTML = '<button class="btn btn-primary" id="a-add">新建资产</button>';
+  $("a-add").onclick = ()=> assetModal(null);
+  const list = (ST && ST.config && ST.config.assets) || [];
+  if(!list.length){
+    $("page").innerHTML = '<div class="card"><div class="empty">暂无资产，点击右上角「新建资产」添加</div></div>';
+    return;
+  }
+  $("page").innerHTML = '<div class="card" style="padding:0;overflow:hidden"><table class="tbl"><thead><tr>'
+    + '<th>名称</th><th>协议</th><th>地址</th><th>本地端口</th><th>备注</th><th style="width:210px">操作</th>'
+    + '</tr></thead><tbody>'
+    + list.map(a=>{
+        const host = a.localPort ? "127.0.0.1:"+a.localPort : a.host+":"+a.port;
+        return '<tr data-id="'+esc(a.id)+'">'
+          + '<td style="font-weight:500">'+esc(a.name)+'</td>'
+          + '<td><span class="tag tag-gray" style="height:22px">'+esc(a.scheme||"http")+'</span></td>'
+          + '<td class="mono">'+esc(host)+'</td>'
+          + '<td>'+(a.localPort? esc(String(a.localPort)) : "—")+'</td>'
+          + '<td style="color:var(--text3)">'+esc(a.note||"")+'</td>'
+          + '<td><button class="link-btn" data-op="open">打开</button>'
+          + (a.mac? '<button class="link-btn" data-op="wake">唤醒</button>':'')
+          + '<button class="link-btn" data-op="edit">编辑</button>'
+          + '<button class="link-btn danger" data-op="del">删除</button></td></tr>';
+      }).join("")
+    + '</tbody></table></div>';
+  document.querySelectorAll("#page tbody tr").forEach(tr=>{
+    const id = tr.dataset.id;
+    const a = list.find(x=>x.id===id);
+    tr.querySelectorAll(".link-btn").forEach(b=>{
+      b.onclick = ()=> assetOp(b.dataset.op, a);
+    });
+  });
+}
+async function assetOp(op, a){
+  if(op==="open"){ try{ await api("api/asset/open",{id:a.id}); toast("已发起打开："+a.name);}catch(e){toast(e.message,"err");} }
+  if(op==="edit"){ assetModal(a); }
+  if(op==="del"){
+    confirmModal("确定删除资产「"+a.name+"」吗？", async ()=>{
+      try{ await api("api/asset/del",{id:a.id}); toast("已删除"); }catch(e){ toast(e.message,"err"); }
+      await refreshState(); renderAssets();
+    }, true);
+  }
+  if(op==="wake"){
+    toast("正在发送唤醒包…");
+    try{
+      const r = await api("api/asset/wake",{id:a.id});
+      modal("唤醒结果 · "+a.name,
+        '<div style="font-size:13px;color:var(--text2)">'+r.lines.map(l=>'<div style="padding:3px 0">'+esc(l)+'</div>').join("")+'</div>',
+        [{text:"关闭"}]);
+    }catch(e){ toast(e.message,"err"); }
+  }
+}
+function assetModal(a){
+  const isNew = !a;
+  a = a || {id:"a"+Date.now(), scheme:"https", port:443};
+  modal(isNew?"新建资产":"编辑资产",
+    '<div class="row2">'
+    + '<div class="field"><label>名称<b>*</b></label><input id="f-name" class="inp" value="'+esc(a.name)+'" placeholder="如：OA 服务器"></div>'
+    + '<div class="field"><label>协议</label><select id="f-scheme" class="inp">'
+    + SCHEMES.map(s=>'<option'+(s===(a.scheme||"https")?' selected':'')+'>'+s+'</option>').join("")
+    + '</select></div></div>'
+    + '<div class="row2">'
+    + '<div class="field"><label>主机<b>*</b></label><input id="f-host" class="inp" value="'+esc(a.host)+'" placeholder="内网 IP 或域名"></div>'
+    + '<div class="field"><label>端口<b>*</b></label><input id="f-port" class="inp" value="'+esc(a.port||"")+'"></div></div>'
+    + '<div class="row2">'
+    + '<div class="field"><label>本地端口（可选）</label><input id="f-lp" class="inp" value="'+esc(a.localPort||"")+'" placeholder="留空直连"></div>'
+    + '<div class="field"><label>MAC（用于唤醒）</label><input id="f-mac" class="inp" value="'+esc(a.mac||"")+'" placeholder="如 11-22-33-44-55-66"></div></div>'
+    + '<div class="field"><label>账号（SSH 等）</label><input id="f-user" class="inp" value="'+esc(a.user||"")+'"></div>'
+    + '<div class="field"><label>备注</label><input id="f-note" class="inp" value="'+esc(a.note||"")+'"></div>',
+    [
+      {text:"取消"},
+      {text:"保存", cls:"btn-primary", onClick:async()=>{
+        const o = Object.assign({}, a, {
+          name: $("f-name").value.trim(),
+          host: $("f-host").value.trim(),
+          port: parseInt($("f-port").value)||0,
+          scheme: $("f-scheme").value,
+          localPort: parseInt($("f-lp").value)||0,
+          mac: $("f-mac").value.trim(),
+          user: $("f-user").value.trim(),
+          note: $("f-note").value.trim(),
+        });
+        if(!o.name || !o.host || !o.port){ toast("名称、主机、端口必填","warn"); return true; }
+        try{ await api("api/asset/save", o); toast("已保存"); }
+        catch(e){ toast(e.message,"err"); return true; }
+        await refreshState(); renderAssets();
+      }},
+    ]);
+}
+
+/* ═══════════ 端口转发 ═══════════ */
+function renderFwd(){
+  const list = (ST && ST.config && ST.config.forwards) || [];
+  $("page-actions").innerHTML = "";
+  $("page").innerHTML =
+    '<div class="card"><div class="card-title">添加转发规则</div><div class="card-desc">格式：本地端口:目标主机:目标端口，例 13389:192.168.1.10:3389</div>'
+    + '<div style="display:flex;gap:10px"><input id="fw-inp" class="inp" style="flex:1" placeholder="13389:192.168.1.10:3389">'
+    + '<button class="btn btn-primary" id="fw-add">添加</button></div></div>'
+    + '<div class="card" style="padding:0;overflow:hidden">'
+    + (list.length
+        ? '<table class="tbl"><thead><tr><th>#</th><th>规则</th><th>说明</th><th style="width:90px">操作</th></tr></thead><tbody>'
+          + list.map((r,i)=>{
+              const m = (ST.config.forwardMeta||{})[r]||{};
+              return '<tr><td style="color:var(--text3)">'+(i+1)+'</td><td class="mono">'+esc(r)+'</td>'
+                + '<td style="color:var(--text3)">'+esc(m.scheme||"")+(m.user? " · "+esc(m.user):"")+'</td>'
+                + '<td><button class="link-btn danger" data-rule="'+esc(r)+'">删除</button></td></tr>';
+            }).join("") + '</tbody></table>'
+        : '<div class="empty">暂无转发规则</div>')
+    + '</div>';
+  $("fw-add").onclick = async ()=>{
+    const rule = $("fw-inp").value.trim();
+    if(!rule) return;
+    try{ await api("api/forward/add",{rule}); $("fw-inp").value=""; toast("已添加并重连生效"); }
+    catch(e){ toast(e.message,"err"); }
+    await refreshState(); renderFwd();
+  };
+  $("fw-inp").addEventListener("keydown", e=>{ if(e.key==="Enter") $("fw-add").click(); });
+  document.querySelectorAll("#page .link-btn").forEach(b=>{
+    b.onclick = async ()=>{
+      try{ await api("api/forward/del",{rule:b.dataset.rule}); toast("已删除"); }
+      catch(e){ toast(e.message,"err"); }
+      await refreshState(); renderFwd();
+    };
+  });
+}
+
+/* ═══════════ 高级设置 ═══════════ */
+function renderAdv(){
+  const cfg = ST.config;
+  $("page-actions").innerHTML = "";
+  const routes = (cfg.tunRoutes||[]).map(r=>'<span class="chip">'+esc(r)+'</span>').join("") || '<span style="color:var(--text3)">当前环境未配置网段</span>';
+  $("page").innerHTML =
+    (ST.tunError? '<div class="alert alert-err">TUN 启动失败：'+esc(ST.tunError)+'</div>':'')
+    + '<div class="card"><div class="card-title">TUN 全局直连</div><div class="card-desc">开启后本机可直接访问当前环境的内网网段（需要管理员权限的 WinTUN 驱动）</div>'
+      + '<div class="switch-row"><div><div class="name">启用 TUN 模式</div><div class="desc">网段跟随当前环境：'+routes+'</div></div>'
+      + '<div class="switch'+(cfg.tunEnabled?" on":"")+'" id="sw-tun"></div></div></div>'
+    + '<div class="card"><div class="card-title">启动与连接池</div><div class="card-desc">开机自启后随 Windows 登录自动连接；连接池大小 '+((cfg&&cfg.pool)||"—")+'</div>'
+      + '<div class="switch-row"><div><div class="name">开机自动启动</div><div class="desc">当前状态：'+(ST.autoStart?"已启用":"未启用")+'</div></div>'
+      + '<div class="switch'+(ST.autoStart?" on":"")+'" id="sw-auto"></div></div>'
+      + '<div class="switch-row"><div><div class="name">连接池操作</div><div class="desc">连接异常时可重建连接池（会短暂中断）</div></div>'
+      + '<button class="btn" id="a-pool">重建连接池</button></div>'
+      + '<div class="switch-row"><div><div class="name">重载配置文件</div><div class="desc">'+esc(ST.configPath||"")+'</div></div>'
+      + '<button class="btn" id="a-reload">重载配置</button></div></div>'
+    + accountCardHTML();
+  $("sw-tun").onclick = async ()=>{
+    const on = !$("sw-tun").classList.contains("on");
+    try{ await api("api/tun",{on}); toast(on?"TUN 已开启，正在重连":"TUN 已关闭"); }
+    catch(e){ toast(e.message,"err"); }
+    await refreshState(); renderAdv();
+  };
+  $("sw-auto").onclick = async ()=>{
+    const on = !$("sw-auto").classList.contains("on");
+    try{ await api("api/autostart",{on}); toast(on?"已开启开机自启":"已关闭开机自启"); }
+    catch(e){ toast(e.message,"err"); }
+    await refreshState(); renderAdv();
+  };
+  $("a-pool").onclick = async ()=>{
+    try{ await api("api/pool/rebuild"); toast("连接池已重建"); }
+    catch(e){ toast(e.message,"err"); }
+  };
+  $("a-reload").onclick = async ()=>{
+    try{ await api("api/config/reload"); toast("配置已重载"); }
+    catch(e){ toast(e.message,"err"); }
+    await refreshState(); renderAdv();
+  };
+  bindAccountCard();
+}
+
+/* ── 账号管理（放在高级设置里） ── */
+function accountCardHTML(){
+  if(!adminPass){
+    return '<div class="card"><div class="card-title">账号管理</div><div class="card-desc">输入管理密码解锁后可新建账号、重置密码、分配环境权限</div>'
+      + '<div style="display:flex;gap:10px;max-width:420px"><input id="ap-inp" class="inp" type="password" placeholder="管理密码">'
+      + '<button class="btn btn-primary" id="ap-unlock">解锁</button></div></div>';
+  }
+  return '<div class="card"><div class="card-title">账号管理</div><div class="card-desc">已解锁。修改后立即生效（数据在服务端）</div>'
+    + '<div style="margin-bottom:12px"><button class="btn btn-primary" id="ac-add">新建账号</button></div>'
+    + '<div id="ac-list"><span class="spin"></span></div></div>';
+}
+function bindAccountCard(){
+  const u = $("ap-unlock");
+  if(u){
+    const go = async ()=>{
+      const p = $("ap-inp").value;
+      if(!p) return;
+      try{ await api("api/account/list?adminPass="+encodeURIComponent(p)); adminPass = p; toast("已解锁"); }
+      catch(e){ toast(e.message,"err"); }
+      renderAdv();
+    };
+    u.onclick = go;
+    $("ap-inp").addEventListener("keydown", e=>{ if(e.key==="Enter") go(); });
+    return;
+  }
+  const add = $("ac-add");
+  if(add) add.onclick = accountModal;
+  loadAccounts();
+}
+async function loadAccounts(){
+  const box = $("ac-list");
+  if(!box) return;
+  let r;
+  try{ r = await api("api/account/list"); }
+  catch(e){ box.innerHTML = '<div class="empty">'+esc(e.message)+'</div>'; return; }
+  const list = r.accounts||[];
+  if(!list.length){ box.innerHTML = '<div class="empty">暂无账号</div>'; return; }
+  const sites = ((ST.config&&ST.config.sites)||[]);
+  box.innerHTML = '<table class="tbl"><thead><tr><th>账号</th><th>授权环境</th><th>备注</th><th style="width:170px">操作</th></tr></thead><tbody>'
+    + list.map(a=>{
+        const names = (a.sites||[]).map(id=>{
+          const s = sites.find(x=>x.siteID===id);
+          return s? s.name : id;
+        });
+        return '<tr data-user="'+esc(a.user)+'">'
+          + '<td style="font-weight:500">'+esc(a.user)+'</td>'
+          + '<td>'+(names.length? names.map(n=>'<span class="tag tag-info" style="height:22px;margin:2px 4px 2px 0">'+esc(n)+'</span>').join("") : '<span style="color:var(--text3)">全部</span>')+'</td>'
+          + '<td style="color:var(--text3)">'+esc(a.note||"")+'</td>'
+          + '<td><button class="link-btn" data-op="pass">重置密码</button><button class="link-btn danger" data-op="del">删除</button></td></tr>';
+      }).join("") + '</tbody></table>';
+  box.querySelectorAll("tr[data-user]").forEach(tr=>{
+    const user = tr.dataset.user;
+    tr.querySelectorAll(".link-btn").forEach(b=>{
+      b.onclick = ()=>{
+        if(b.dataset.op==="del"){
+          confirmModal("确定删除账号「"+user+"」吗？", async ()=>{
+            try{ await api("api/account/del",{adminPass, user}); toast("已删除"); }catch(e){ toast(e.message,"err"); }
+            renderAdv();
+          }, true);
+        }else{
+          accountModal(user);
+        }
+      };
+    });
+  });
+}
+function accountModal(resetUser){
+  const isReset = !!resetUser;
+  modal(isReset? "重置密码 · "+resetUser : "新建账号",
+    (isReset? "" :
+      '<div class="field"><label>账号<b>*</b></label><input id="au-user" class="inp" placeholder="登录账号"></div>'
+      + '<div class="field"><label>备注</label><input id="au-note" class="inp" placeholder="如：办公网使用者"></div>')
+    + '<div class="field"><label>'+(isReset? "新密码" : "初始密码")+'</label><div style="display:flex;gap:10px">'
+    + '<input id="au-pass" class="inp" style="flex:1" value="'+(isReset? "" : genPass())+'">'
+    + '<button class="btn" id="au-gen"'+(isReset?'':' style="display:none"')+'">随机</button></div></div>'
+    + (isReset? "" :
+      '<div class="field"><label>授权环境（逗号分隔站点 ID，留空 = 全部）</label><textarea id="au-sites" class="inp" placeholder="如 site-office, site-home"></textarea></div>'),
+    [
+      {text:"取消"},
+      {text: isReset? "重置" : "创建", cls:"btn-primary", onClick:async()=>{
+        const pass = $("au-pass").value;
+        if(!pass){ toast("密码不能为空","warn"); return true; }
+        try{
+          if(isReset){
+            await api("api/account/pass",{adminPass, user:resetUser, pass});
+            toast("密码已重置");
+          }else{
+            const user = $("au-user").value.trim();
+            if(!user){ toast("账号不能为空","warn"); return true; }
+            const sites = $("au-sites").value.split(/[,，\s]+/).filter(Boolean);
+            await api("api/account/add",{adminPass, user, pass, sites, note:$("au-note").value.trim()});
+            toast("账号已创建，初始密码已填入输入框，请复制告知使用者");
+          }
+        }catch(e){ toast(e.message,"err"); return true; }
+        renderAdv();
+      }},
+    ]);
+  const g = $("au-gen");
+  if(g) g.onclick = ()=>{ $("au-pass").value = genPass(); };
+}
+
+/* ═══════════ 运行日志 ═══════════ */
+function stopLogTimer(){ if(logTimer){ clearInterval(logTimer); logTimer=null; } }
+async function loadLog(){
+  try{
+    const r = await fetch("api/log");
+    const j = await r.json();
+    const pre = $("log-pre");
+    if(pre){
+      pre.textContent = j.log || "（暂无日志）";
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }catch(e){}
+}
+function renderLogs(){
+  $("page-actions").innerHTML =
+    '<span class="tag '+(autoLog?"tag-ok":"tag-gray")+'" id="log-state"><span class="dot '+(autoLog?"dot-ok dot-breathe":"")+'"></span>'+(autoLog?"自动刷新中":"自动刷新已停")+'</span>'
+    + '<button class="btn" id="a-logref">刷新</button>';
+  $("page").innerHTML = '<div class="card" style="padding:14px"><pre id="log-pre" class="log-pre">加载中…</pre></div>';
+  $("a-logref").onclick = loadLog;
+  loadLog();
+  stopLogTimer();
+  logTimer = setInterval(()=>{ if(page==="logs" && autoLog) loadLog(); }, 3000);
+}
+
+/* ═══════════ 启动 ═══════════ */
+$("li-btn").onclick = doLogin;
+$("li-pass").addEventListener("keydown", e=>{ if(e.key==="Enter") doLogin(); });
+$("li-user").addEventListener("keydown", e=>{ if(e.key==="Enter") $("li-pass").focus(); });
+$("btn-logout").onclick = async ()=>{
+  try{ await api("api/account/logout"); }catch(e){}
+  toast("已退出登录");
+  showLogin();
+};
+buildNav();
+setInterval(refreshState, 2000);
+refreshState();
+</script>
+</body>
+</html>

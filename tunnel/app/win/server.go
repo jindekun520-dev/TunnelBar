@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	_ "embed" // //go:embed 嵌入 []byte 时按规范需空导入
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -14,6 +15,11 @@ import (
 	"sync"
 	"time"
 )
+
+// indexHTML 嵌入式管理页面（WebView2 加载它）。
+//
+//go:embed web/index.html
+var indexHTML []byte
 
 // app 是 Windows 管理后端的核心状态。
 type app struct {
@@ -49,12 +55,7 @@ func (a *app) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(`<!DOCTYPE html><meta charset="utf-8"><title>私有隧道</title>
-<div style="font-family:Segoe UI,sans-serif;padding:24px">
-<h2>私有隧道 Windows 客户端</h2>
-<p>管理界面是原生窗口，请打开「私有隧道」程序使用。</p>
-<p>本地状态接口：<a href="/status">/status</a></p>
-</div>`))
+		_, _ = w.Write(indexHTML)
 	})
 	mux.HandleFunc("/api/state", a.apiState)
 	mux.HandleFunc("/api/connect", a.apiConnect)
@@ -132,6 +133,7 @@ type stateResp struct {
 	ConfigPath string        `json:"configPath"`
 	HasAdmin   bool          `json:"hasAdmin"` // 是否已存管理密码
 	TunError   string        `json:"tunError,omitempty"`
+	Version    string        `json:"version"`
 }
 
 func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +159,7 @@ func (a *app) apiState(w http.ResponseWriter, r *http.Request) {
 		AutoStart:  isAutostart(),
 		ConfigPath: filepath.Join(cfg.dir, "config.json"),
 		HasAdmin:   a.creds.get("admin-password") != "",
+		Version:    versionTag,
 	}
 	if cfg.TunEnabled && (st == nil || st.Tun == nil) {
 		resp.TunError = lastTunError(cfg.dir)
@@ -336,6 +339,13 @@ func (a *app) apiLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) apiLogout(w http.ResponseWriter, r *http.Request) {
+	a.doLogout()
+	writeJSON(w, map[string]interface{}{"ok": true})
+}
+
+// doLogout 退出登录：清登录态/凭据并断开隧道。
+// 界面退出登录和托盘「退出」共用（退出程序 = 退出登录，与 Mac 版一致）。
+func (a *app) doLogout() {
 	a.mu.Lock()
 	a.cfg.LoggedIn = ""
 	a.cfg.AuthSites = nil
@@ -350,7 +360,6 @@ func (a *app) apiLogout(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	// 断开当前隧道
 	a.runner.stop()
-	writeJSON(w, map[string]interface{}{"ok": true})
 }
 
 func funcAdminList(a *app, adminPass string) ctlResult {
@@ -767,7 +776,7 @@ func (a *app) apiLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) apiQuit(w http.ResponseWriter, r *http.Request) {
-	a.runner.stop()
+	a.doLogout()
 	writeJSON(w, map[string]interface{}{"ok": true})
 	go func() {
 		time.Sleep(200 * time.Millisecond)
