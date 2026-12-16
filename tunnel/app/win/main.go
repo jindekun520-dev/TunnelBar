@@ -169,6 +169,8 @@ func setupTray(mw *walk.MainWindow, ui *nativeUI, a *app) {
 	exitAction := walk.NewAction()
 	_ = exitAction.SetText("退出")
 	exitAction.Triggered().Attach(func() {
+		// 退出程序 = 退出登录：清登录态/凭据并断开隧道（下次打开需重新登录，与 Mac 版一致）
+		_, _ = ui.api.post("api/account/logout", nil)
 		a.runner.stop()
 		walk.App().Exit(0)
 	})
