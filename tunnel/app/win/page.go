@@ -52,10 +52,33 @@ const pageHTML = `<!DOCTYPE html>
   .toast.show{display:block}
   .ok{color:var(--ok)}.err{color:var(--err)}.warn{color:var(--warn)}
   .sec{margin-bottom:6px}
+  .login-page{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:200}
+  .login-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 28px;width:360px;max-width:92vw;box-shadow:0 12px 40px rgba(0,0,0,.4)}
+  .login-title{font-size:22px;font-weight:700;text-align:center}
+  .login-sub{color:var(--mut);font-size:13px;text-align:center;margin:6px 0 16px}
+  .login-foot{color:var(--mut);font-size:12px;text-align:center;margin-top:14px}
 </style>
 </head>
 <body>
-<div class="wrap">
+<!-- 登录页：未登录时只显示这一页 -->
+<div id="loginPage" class="login-page">
+  <div class="login-card">
+    <div class="login-title">私有隧道</div>
+    <div class="login-sub">请使用管理员分配的账号密码登录</div>
+    <label>relay 地址:端口</label><input id="lgRelay" style="width:100%" placeholder="223.112.238.68:7100">
+    <label>账号</label><input id="lgUser" style="width:100%" autocomplete="username">
+    <label>密码</label><input id="lgPass" type="password" style="width:100%" autocomplete="current-password">
+    <div id="lgErr" class="err" style="font-size:12px;margin-top:8px;min-height:16px"></div>
+    <div style="margin-top:10px;display:flex;gap:8px">
+      <button id="btnLogin" style="flex:1;padding:9px 13px;font-size:14px">登录</button>
+      <button class="ghost" id="btnExit" title="退出程序">退出</button>
+    </div>
+    <div class="login-foot">登录成功后即可看到网络切换、资产、端口转发等功能</div>
+  </div>
+</div>
+
+<!-- 主界面：登录后才显示 -->
+<div id="appMain" class="wrap" style="display:none">
   <h1>私有隧道 <span id="ver" class="mut" style="font-size:12px;font-weight:400"></span></h1>
   <div class="sub" id="sub">Windows 客户端 · 管理面板</div>
 
@@ -80,10 +103,10 @@ const pageHTML = `<!DOCTYPE html>
 
   <!-- 账号 -->
   <div class="card">
-    <h2><span class="icon" style="background:#a855f7"></span>账号与登录
+    <h2><span class="icon" style="background:#a855f7"></span>账号
       <span class="sp" style="flex:1"></span>
       <button id="btnAcct" class="sm ghost">管理账号…</button>
-      <button id="btnLogout" class="sm danger" style="display:none">退出登录</button>
+      <button id="btnLogout" class="sm danger">退出登录</button>
     </h2>
     <div id="acctBox"></div>
   </div>
@@ -159,20 +182,11 @@ const pageHTML = `<!DOCTYPE html>
   </div>
 </div>
 
-<!-- 账号弹窗 -->
+<!-- 管理账号弹窗（仅登录后可用） -->
 <div class="modal" id="modalAcct">
   <div class="box">
-    <h2 style="margin-top:0">登录隧道</h2>
-    <div id="loginForm">
-      <label>relay 地址:端口</label><input id="lgRelay" style="width:100%" placeholder="223.112.238.68:7100">
-      <label>账号</label><input id="lgUser" style="width:100%">
-      <label>密码</label><input id="lgPass" type="password" style="width:100%">
-      <div style="margin-top:14px;display:flex;gap:8px">
-        <button id="btnLogin">登录</button>
-        <button class="ghost" onclick="closeModal('modalAcct')">取消</button>
-      </div>
-    </div>
-    <div id="adminForm" style="display:none">
+    <h2 style="margin-top:0">管理账号</h2>
+    <div id="adminForm">
       <h3 style="margin:0 0 8px;font-size:14px">账号管理</h3>
       <div id="adminUnlock">
         <label>管理密码</label>
@@ -253,6 +267,16 @@ function render(){
   if(!state) return;
   const st = state.status;
   const c = state.config;
+  // 登录门禁：未登录只显示登录页，隐藏整个主界面
+  const logged = !!c.loggedInUser;
+  document.getElementById('loginPage').style.display = logged ? 'none' : 'flex';
+  document.getElementById('appMain').style.display = logged ? '' : 'none';
+  if(!logged){
+    // 登录页预填 relay
+    const lr = document.getElementById('lgRelay');
+    if(!lr.value) lr.value = c.adminRelay || (c.sites&&c.sites[0]&&c.sites[0].relay) || c.relay || '';
+    return;
+  }
   // 顶部状态
   const ready = st && st.ready;
   const stEl = document.getElementById('stState');
@@ -273,16 +297,8 @@ function render(){
 
   // 账号区
   const ab = document.getElementById('acctBox');
-  if(c.loggedInUser){
-    ab.innerHTML = '<div><span class="dot on"></span>已登录账号 <b>'+esc(c.loggedInUser)+'</b>'
-      + '</div><div class="mut" style="font-size:12px;margin-top:4px">可在「环境」里切换有权限的网络；切换后自动重连</div>';
-    document.getElementById('btnLogout').style.display = '';
-  }else{
-    ab.innerHTML = '<div class="mut">尚未登录，请先登录账号（管理员分配的账号密码）。</div>'
-      + '<button id="btnShowLogin" class="sm" style="margin-top:8px">登录</button>';
-    document.getElementById('btnLogout').style.display = 'none';
-    document.getElementById('btnShowLogin').onclick = showLoginDialog;
-  }
+  ab.innerHTML = '<div><span class="dot on"></span>已登录账号 <b>'+esc(c.loggedInUser)+'</b></div>'
+    + '<div class="mut" style="font-size:12px;margin-top:4px">可在「环境」里切换有权限的网络；切换后自动重连</div>';
 
   // 环境：只列已登录账号有权限的网络（全权限=AuthSites 为空列全部）
   const sb = document.getElementById('siteBox');
@@ -378,20 +394,9 @@ async function doAction(path, body, okMsg){
 }
 
 // ── 弹窗逻辑 ──
-function showLoginDialog(){
-  document.getElementById('loginForm').style.display='';
-  document.getElementById('adminForm').style.display='none';
-  document.getElementById('lgRelay').value = state.config.adminRelay || (state.config.sites[0]&&state.config.sites[0].relay) || state.config.relay;
-  document.getElementById('lgUser').value = state.config.loggedInUser || '';
-  document.getElementById('lgPass').value = '';
-  openModal('modalAcct');
-}
-
 document.getElementById('btnAcct').onclick = ()=>{
-  if(!state.config.loggedInUser){ showLoginDialog(); return; }
-  // 已登录：打开管理（可能再要管理密码）
-  document.getElementById('loginForm').style.display='none';
-  document.getElementById('adminForm').style.display='';
+  // 只有已登录才能打开账号管理
+  if(!state || !state.config || !state.config.loggedInUser) return;
   document.getElementById('adminUnlock').style.display='';
   document.getElementById('adminList').textContent='需要先输入管理密码';
   document.getElementById('adAdminPass').value = adminPass||'';
@@ -399,22 +404,30 @@ document.getElementById('btnAcct').onclick = ()=>{
   tryAutoUnlock();
 };
 
-document.getElementById('btnLogin').onclick = async ()=>{
+async function doLogin(){
   const relay=document.getElementById('lgRelay').value.trim();
   const user=document.getElementById('lgUser').value.trim();
   const pass=document.getElementById('lgPass').value;
-  if(!user||!pass){toast('账号密码都要填',true);return;}
+  const errEl = document.getElementById('lgErr');
+  errEl.textContent = '';
+  if(!user||!pass){ errEl.textContent='账号和密码都要填'; return; }
   const r=await api('/api/account/login',{relay,user,pass});
-  if(!r.ok){toast(r.error||'登录失败',true);return;}
+  if(!r.ok){ errEl.textContent = r.error||'登录失败'; return; }
+  document.getElementById('lgPass').value = '';
+  await refresh();
   toast('登录成功：'+r.login.user);
-  closeModal('modalAcct');
-  refresh();
+}
+document.getElementById('btnLogin').onclick = doLogin;
+document.getElementById('lgPass').addEventListener('keydown', (e)=>{ if(e.key==='Enter') doLogin(); });
+document.getElementById('btnExit').onclick = async ()=>{
+  try{ await fetch('/api/quit',{method:'POST'}); }catch(e){}
+  window.close();
 };
 
 document.getElementById('btnLogout').onclick = async ()=>{
   const r=await api('/api/account/logout',{});
   toast(r.ok?'已退出登录':'退出失败',!r.ok);
-  refresh();
+  await refresh();
 };
 
 async function loadAdmin(){
@@ -549,15 +562,7 @@ document.getElementById('btnLog').onclick = async ()=>{
 };
 document.getElementById('btnReload').onclick = ()=>{ doAction('/api/config/reload',{},'已重载配置'); };
 
-let _autoPrompted = false;
-async function autoPromptLogin(){
-  if(_autoPrompted || !state) return;
-  if(state.config && state.config.loggedInUser) { _autoPrompted = true; return; }
-  _autoPrompted = true;
-  showLoginDialog();
-}
-
-refresh().then(autoPromptLogin);
+refresh();
 setInterval(refresh, 2000);
 </script>
 </body>

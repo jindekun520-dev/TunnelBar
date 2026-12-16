@@ -75,7 +75,35 @@ func (a *app) handler() http.Handler {
 	mux.HandleFunc("/api/config/reload", a.apiConfigReload)
 	mux.HandleFunc("/api/log", a.apiLog)
 	mux.HandleFunc("/api/quit", a.apiQuit)
-	return mux
+	return a.authGate(mux)
+}
+
+// authGate 是接口级门禁：未登录时只放行登录相关接口和状态查询，其余一律 401。
+// 这样即使绕过前端，「登录成功后才能使用其他功能」也在服务端成立。
+func (a *app) authGate(next http.Handler) http.Handler {
+	open := map[string]bool{
+		"/":                   true,
+		"/api/state":          true,
+		"/api/account/login":  true,
+		"/api/account/logout": true,
+		"/api/quit":           true,
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if open[r.URL.Path] {
+			next.ServeHTTP(w, r)
+			return
+		}
+		a.mu.Lock()
+		loggedIn := a.cfg.LoggedIn != ""
+		a.mu.Unlock()
+		if !loggedIn {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"请先登录账号"}`))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
