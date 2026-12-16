@@ -1,6 +1,6 @@
 # Windows 客户端（管理面板）
 
-Windows 版与 Mac 版功能对齐，但入口是一个**独立管理窗口**（卡片式仪表盘）：装完桌面有快捷方式，打开是管理面板，右下角另有托盘常驻。管理窗口用 WebView2 内嵌（Win10/11 一般自带 Edge WebView2 Runtime），不依赖系统里的浏览器。
+Windows 版与 Mac 版功能对齐，界面是**原生 Win32 控件窗口**（lxn/walk）：装完桌面有快捷方式，打开先弹**原生登录窗口**（未登录不显示主界面），登录成功进入管理窗口；右下角另有原生托盘图标常驻。
 
 ## 产物
 
@@ -16,7 +16,7 @@ private-tunnel/
 
 | 文件 | 作用 |
 |---|---|
-| `私有隧道.exe` | 管理程序：WebView2 管理窗口 + 托盘常驻（GUI 子系统，不弹黑框） |
+| `私有隧道.exe` | 管理程序：原生 Win32 管理窗口 + 登录窗口 + 托盘（GUI 子系统，不弹黑框；图标已嵌入 exe 资源） |
 | `client.exe` | 隧道转发核心（含 SOCKS、连接池、站点、WinTUN） |
 | `tunnelctl.exe` | 登录 / 账号管理控制客户端 |
 | `wintun.dll` | WinTUN 驱动库（TUN 全局直连用） |
@@ -30,7 +30,7 @@ private-tunnel/
 
 ## 管理窗口能做什么
 
-打开「私有隧道」后进入卡片式管理面板：
+打开「私有隧道」→ 原生登录窗口 → 登录成功进入原生管理窗口（Tab 页）：
 
 | 区域 | 功能 |
 |---|---|
@@ -70,6 +70,6 @@ bash app/win/build-windows.sh
 
 构建要点：
 - `client.exe`、`tunnelctl.exe` 由 `cmd/` 交叉编译（`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`）
-- `私有隧道.exe` 在 `app/win/`（独立 Go 模块：`getlantern/systray` + `jchv/go-webview2`）——go-webview2 内嵌 WebView2Loader.dll，无需单独分发
+- `私有隧道.exe` 在 `app/win/`（独立 Go 模块：`lxn/walk` 原生 Win32 控件，无 CGO）；exe 图标由 `rsrc` 生成 `rsrc_windows_amd64.syso` 嵌入（`go install github.com/akavel/rsrc@v0.10.2`）
 - `wintun.dll` 来源：`tunnel/app/win/wintun-amd64.dll`（wintun.net 0.14.1 的 amd64 版）
 - 安装脚本：`app/win/installer.nsi`（NSIS，Unicode，中文）

@@ -38,3 +38,6 @@ configs/mac-client.conf
 
 # ---- Windows 托盘客户端构建产物（含二进制与 PSK，不入仓库）----
 /tunnel/app/win/dist/
+
+# rsrc 生成的 exe 图标资源（build-windows.sh 每次重新生成）
+/tunnel/app/win/rsrc_windows_amd64.syso

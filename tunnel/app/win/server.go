@@ -49,7 +49,12 @@ func (a *app) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(pageHTML))
+		_, _ = w.Write([]byte(`<!DOCTYPE html><meta charset="utf-8"><title>私有隧道</title>
+<div style="font-family:Segoe UI,sans-serif;padding:24px">
+<h2>私有隧道 Windows 客户端</h2>
+<p>管理界面是原生窗口，请打开「私有隧道」程序使用。</p>
+<p>本地状态接口：<a href="/status">/status</a></p>
+</div>`))
 	})
 	mux.HandleFunc("/api/state", a.apiState)
 	mux.HandleFunc("/api/connect", a.apiConnect)
@@ -233,6 +238,13 @@ func (a *app) apiSite(w http.ResponseWriter, r *http.Request) {
 	}
 	wasRunning := a.runner.running()
 	a.cfg.ActiveSite = body.Name
+	// 顶层 tunRoutes 同步为当前生效站点的网段（保持「顶层=生效值」一致）
+	for _, s := range a.cfg.Sites {
+		if s.Name == body.Name {
+			a.cfg.TunRoutes = append([]string(nil), s.TunRoutes...)
+			break
+		}
+	}
 	_ = a.cfg.save()
 	if wasRunning {
 		p := a.cfg.activeSiteProfile()
@@ -297,8 +309,16 @@ func (a *app) apiLogin(w http.ResponseWriter, r *http.Request) {
 		for _, s := range a.cfg.Sites {
 			if a.siteAllowedLocked(s) {
 				a.cfg.ActiveSite = s.Name
+				a.cfg.TunRoutes = append([]string(nil), s.TunRoutes...)
 				break
 			}
+		}
+	}
+	// 顶层 tunRoutes 始终跟随当前生效站点，避免顶层的家里网段串到办公网
+	for _, s := range a.cfg.Sites {
+		if s.Name == a.cfg.ActiveSite {
+			a.cfg.TunRoutes = append([]string(nil), s.TunRoutes...)
+			break
 		}
 	}
 	_ = a.cfg.save()

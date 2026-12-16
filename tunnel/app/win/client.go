@@ -101,8 +101,12 @@ func (r *runner) start(opt startOptions) error {
 		args = append(args, "-site", site.SiteID)
 	}
 	if cfg.TunEnabled {
+		routes := cfg.activeTunRoutes()
+		if len(routes) == 0 {
+			routes = opt.site.TunRoutes
+		}
 		args = append(args, "-tun",
-			"-tun-routes", strings.Join(cfg.TunRoutes, ","),
+			"-tun-routes", strings.Join(routes, ","),
 			"-tun-mtu", strconv.Itoa(cfg.TunMTU))
 	}
 	args = append(args, "-v")

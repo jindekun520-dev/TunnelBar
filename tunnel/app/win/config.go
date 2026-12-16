@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,7 +81,6 @@ func defaultConfig() Config {
 		StatusPort:  9908,
 		AutoConnect: true,
 		TunEnabled:  false,
-		TunRoutes:   []string{"10.10.1.0/24"},
 		TunMTU:      1400,
 		ActiveSite: "",
 	}
@@ -129,9 +129,6 @@ func loadConfig(dir string) Config {
 	if cfg.TunMTU == 0 {
 		cfg.TunMTU = 1400
 	}
-	if len(cfg.TunRoutes) == 0 {
-		cfg.TunRoutes = []string{"10.10.1.0/24"}
-	}
 	if cfg.WolPort == 0 {
 		cfg.WolPort = 9
 	}
@@ -145,6 +142,12 @@ func loadConfig(dir string) Config {
 	for i := range cfg.Sites {
 		if cfg.Sites[i].Relay == "" {
 			cfg.Sites[i].Relay = cfg.Relay
+		}
+		// 旧配置里站点没写 tunRoutes：从 note 里的 CIDR 推断（Mac 的 note 就是 "10.10.1.0/24 · N 个资产"）
+		if len(cfg.Sites[i].TunRoutes) == 0 {
+			if rs := cidrsFromText(cfg.Sites[i].Note); len(rs) > 0 {
+				cfg.Sites[i].TunRoutes = rs
+			}
 		}
 	}
 	if cfg.ActiveSite == "" {
@@ -170,6 +173,15 @@ func (c Config) effectiveSiteID() string {
 	return ""
 }
 
+// activeTunRoutes 返回当前环境应接管的网段。
+// 以站点自己的 tunRoutes 为准；站点没配就没有（不再退回家里的默认段，避免串台）。
+func (c Config) activeTunRoutes() []string {
+	if p := c.activeSiteProfile(); len(p.TunRoutes) > 0 {
+		return p.TunRoutes
+	}
+	return nil
+}
+
 func (c Config) effectiveKey() string {
 	if p := c.activeSiteProfile(); strings.TrimSpace(p.Key) != "" {
 		return p.Key
@@ -185,4 +197,19 @@ func (c Config) save() error {
 func mustJSON(v interface{}) []byte {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return b
+}
+
+// cidrsFromText 从一段文字里抠出所有 IPv4 CIDR（用于兼容老配置的 note 字段）。
+func cidrsFromText(text string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(text, func(r rune) bool {
+		return r == ' ' || r == ',' || r == '，' || r == '、' || r == ';' || r == '\t' || r == '\n'
+	}) {
+		if strings.Contains(f, "/") {
+			if _, _, err := net.ParseCIDR(f); err == nil {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }

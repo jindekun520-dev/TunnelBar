@@ -40,7 +40,19 @@ echo "▸ 编译 tunnelctl.exe（登录/账号管理控制端）..."
     go build -trimpath -ldflags "-s -w" -o "$ROOT/tunnelctl.exe" ./cmd/tunnelctl/
 )
 
-echo "▸ 编译 私有隧道.exe（管理面板 + 托盘）..."
+echo "▸ 生成 exe 图标资源（rsrc → rsrc_windows_amd64.syso）..."
+(
+  cd "$WIN_DIR"
+  RSRC=""
+  if command -v rsrc >/dev/null 2>&1; then RSRC="rsrc"; elif [ -x "$HOME/go/bin/rsrc" ]; then RSRC="$HOME/go/bin/rsrc"; fi
+  if [ -n "$RSRC" ]; then
+    "$RSRC" -arch amd64 -ico app.ico -o rsrc_windows_amd64.syso -manifest app.manifest >/dev/null 2>&1 || echo "  ⚠️ rsrc 生成失败（exe 图标可能仍为默认）"
+  else
+    echo "  ⚠️ 未找到 rsrc（go install github.com/akavel/rsrc@v0.10.2），exe 图标可能仍为默认"
+  fi
+)
+
+echo "▸ 编译 私有隧道.exe（管理面板 + 托盘，内嵌图标资源）..."
 (
   cd "$WIN_DIR"
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
@@ -64,8 +76,8 @@ cat > "$ROOT/config.json" <<'JSON'
   "tunMTU": 1400,
   "activeSite": "家里",
   "sites": [
-    { "name": "家里", "relay": "223.112.238.68:7100", "siteID": "", "note": "10.10.1.0/24" },
-    { "name": "办公网", "relay": "223.112.238.68:7100", "siteID": "office", "note": "192.168.112.0/24" }
+    { "name": "家里", "relay": "223.112.238.68:7100", "siteID": "", "note": "10.10.1.0/24", "tunRoutes": ["10.10.1.0/24"] },
+    { "name": "办公网", "relay": "223.112.238.68:7100", "siteID": "office", "note": "192.168.112.0/24", "tunRoutes": ["192.168.112.0/24"] }
   ]
 }
 JSON
