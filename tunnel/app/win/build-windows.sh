@@ -56,7 +56,7 @@ echo "▸ 编译 私有隧道.exe（管理面板 + 托盘，内嵌图标资源�
 (
   cd "$WIN_DIR"
   CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
-    go build -trimpath -ldflags "-s -w -H=windowsgui" -o "$ROOT/私有隧道.exe" .
+    go build -trimpath -ldflags "-s -w -H=windowsgui -X main.versionTag=v${VER}" -o "$ROOT/私有隧道.exe" .
 )
 
 echo "▸ 放入 wintun.dll..."

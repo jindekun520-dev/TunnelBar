@@ -47,6 +47,11 @@ ShowUninstDetails show
 
 ; ── 安装 ──────────────────────────────────────────────
 Section "私有隧道主程序（必需）" SecCore
+  ; 升级安装前先结束旧进程（否则旧 exe 占用文件 + 持有单实例互斥锁，新程序会被判为重复实例直接退出）
+  DetailPrint "结束正在运行的旧进程..."
+  ExecWait 'taskkill /f /im "私有隧道.exe"'
+  ExecWait 'taskkill /f /im "client.exe"'
+  Sleep 800
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File "${SRCDIR}\私有隧道.exe"

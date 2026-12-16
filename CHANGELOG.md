@@ -1,5 +1,13 @@
 # 更新日志
 
+## 3.2.1 — Windows 3.2.0 安装后打不开的修复
+
+- **安装程序升级前先结束旧进程**：`taskkill 私有隧道.exe / client.exe`（旧版托盘进程占用 exe 文件 + 持有单实例互斥锁，导致新版被判为重复实例静默退出 → 表现为「打不开」）。
+- **单实例冲突时可唤起已有窗口**（FindWindow 找到已运行实例的管理/登录窗口 → ShowWindow + SetForegroundWindow），找不到则弹提示，不再静默退出。
+- **app.manifest 补齐 Common-Controls v6 依赖 + DPI 感知**（walk 原生控件需要；缺它控件行为异常/初始化失败）。
+- **新增启动日志** `%APPDATA%\私有隧道\app.log` + panic 兜底（写栈 + 弹窗），便于定位问题。
+- 版本 3.2.1
+
 ## 3.2.0 — Windows 原生界面（Win32 控件）+ TUN 按当前环境取网段 + exe 图标
 
 - **原生 Windows 应用**：管理界面改用 **Win32 原生控件**（lxn/walk，纯 Win32 窗口/标签页/表格/按钮/对话框），不再依赖 WebView2。
