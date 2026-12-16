@@ -47,7 +47,7 @@
 - 中继（`relay`）只按流 ID 转发**密文帧**，不落地、不解密、不认人；
 - 没有账号体系、没有控制面、没有第三方服务，**唯一凭证就是那把 PSK**。
 
-三端之外，还有几样东西让它真正好用：一个 macOS 菜单栏 App（TunnelBar.app）、一个 **Windows 托盘客户端**（同款蓝色盾牌图标，右键切内网环境）、和一个可选部署的 **Web 网关**——后者让车机、借来的电脑、家人的手机，只要有浏览器就能进内网，连客户端都不用装。
+三端之外，还有几样东西让它真正好用：一个 macOS 菜单栏 App（TunnelBar.app）、一个 **Windows 客户端**（独立管理窗口 + 托盘常驻，同款蓝色盾牌图标，安装程序带桌面快捷方式）、和一个可选部署的 **Web 网关**——后者让车机、借来的电脑、家人的手机，只要有浏览器就能进内网，连客户端都不用装。
 
 Mac 上启动台里点「私有隧道」即可拉起菜单栏程序（主 App 是纯菜单栏程序，系统不让进启动台，所以配了一个同图标的启动器）。Windows 客户端见 [docs/windows-client.md](docs/windows-client.md)。
 
@@ -390,9 +390,9 @@ tunnelbar/
 ## 已知限制
 
 - **协议不向下兼容**：v2 与 v1 三端不能混跑，升级顺序 relay → home → client。
-- macOS 的 TUN 模式依赖 `utun` 与路由表操作，需要 root（App 会写一条 `sudoers.d` 只授权自身的包装脚本）；Linux 上的 client 目前没有 TUN。
+- macOS 的 TUN 模式依赖 `utun` 与路由表操作，需要 root（App 会写一条 `sudoers.d` 只授权自身的包装脚本）；Windows 版用 WinTUN（`wintun.dll`，需管理员运行）；Linux 上的 client 目前没有 TUN。
 - RDP 密码无法代填（`.rdp` 里必须是 Windows DPAPI 密文，macOS 算不出来），首次需手输并勾选「记住我」。
-- Windows 版客户端尚未提供。
+- Windows 版客户端（3.1.0 起）提供管理面板 + 托盘 + 安装程序，功能与 Mac 对齐（账号、环境、资产、转发、WOL、TUN 等），见 docs/windows-client.md。
 - 网页端管理资产只管 `assets`：`domain` / `portal_sub` / `socks` / 密码 / `paths` / `extra` 仍要改配置文件并重启（网关不监听文件变化）；手工编辑 `gateway.json` 里的 `assets` 同样需要重启，保存即生效的只有管理页这条路。
 - 网页端「退出登录」只删本机 Cookie，不会让已泄露的 Cookie 值失效（无状态 HMAC，服务端不存会话表）。要立刻作废旧票：改密码或换 `secret` 重启。
 - 规划中：relay 侧流 ID 单调化、Web 端健康检查面板、IPv6 目标、把 `paths` / `extra` 也搬进管理页。

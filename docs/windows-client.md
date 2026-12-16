@@ -1,88 +1,75 @@
-# Windows 托盘客户端
+# Windows 客户端（管理面板）
 
-macOS 上是菜单栏 App（TunnelBar.app），Windows 上对应的是**托盘客户端**：
-右下角一个蓝色盾牌图标（与 Mac 版同款），右键菜单切换内网环境、看状态、设开机自启。
+Windows 版与 Mac 版功能对齐，但入口是一个**独立管理窗口**（卡片式仪表盘）：装完桌面有快捷方式，打开是管理面板，右下角另有托盘常驻。管理窗口用 WebView2 内嵌（Win10/11 一般自带 Edge WebView2 Runtime），不依赖系统里的浏览器。
 
 ## 产物
 
 ```
-私有隧道-Windows-x64-v<版本>.zip
-└── 私有隧道-Windows-x64-v<版本>/
-    ├── 私有隧道.exe    托盘主程序（GUI 子系统，双击不弹黑框）
-    ├── client.exe      隧道转发核心（纯 Go，零外部依赖）
-    ├── config.json     配置
-    └── 使用说明.txt
+private-tunnel/
+├── 私有隧道-安装程序-v<版本>.exe    ← 双击安装（桌面快捷方式 + 开始菜单 + 卸载）
+└── 私有隧道-Windows-x64-v<版本>.zip  ← 绿色版，解压即用
 ```
 
-解压后双击 `私有隧道.exe`。**四个文件要在同一目录**——托盘会按 exe 所在目录找 client 和配置。
+安装程序（NSIS）会装到 `C:\Program Files\私有隧道\`，创建桌面快捷方式、开始菜单项和卸载入口，卸载可从「设置 → 应用」里做。
 
-## 托盘菜单
+两种方式目录里都包含：
 
-| 菜单项 | 作用 |
+| 文件 | 作用 |
 |---|---|
-| 顶部状态行 | 当前站点 + 连接状态 + 池连接数（`[家里] 已连接 · 池 4/4`），只读 |
-| 家里 / 办公网 | 单选切换。点一下：保存配置 → 用对应 `-site` 重启 client → 状态栏更新 |
-| 查看状态 | 浏览器打开 `http://127.0.0.1:<statusPort>/status` |
-| 查看日志 | 打开 `client.log`（SOCKS 建连、失败原因都在里面） |
-| 开机自启 | 写/删注册表 `HKCU\...\Run`，不需要管理员权限 |
-| 退出 | 杀掉 client 子进程，退出托盘 |
+| `私有隧道.exe` | 管理程序：WebView2 管理窗口 + 托盘常驻（GUI 子系统，不弹黑框） |
+| `client.exe` | 隧道转发核心（含 SOCKS、连接池、站点、WinTUN） |
+| `tunnelctl.exe` | 登录 / 账号管理控制客户端 |
+| `wintun.dll` | WinTUN 驱动库（TUN 全局直连用） |
+| `config.json` | 配置（首次运行后落到 `%APPDATA%\私有隧道\`） |
 
-启动后自动连接 `config.json` 里 `activeSite` 指定的站点。
+配置与凭据存在 **`%APPDATA%\私有隧道\`**，不在安装目录（免管理员写权限）：
 
-## 配置
+- `config.json` 配置
+- `creds.dat` 用 Windows DPAPI 加密的账号/管理密码（等价 Mac 钥匙串，仅当前 Windows 用户可解）
+- `client.log` 隧道日志
 
-```json
-{
-  "relay": "223.112.238.68:7100",
-  "key": "tunnel-secret-key-2026-jindekun!!",
-  "socksPort": 1080,
-  "pool": 4,
-  "statusPort": 9908,
-  "activeSite": "家里",
-  "sites": [
-    { "name": "家里", "siteID": "", "note": "10.10.1.0/24" },
-    { "name": "办公网", "siteID": "office", "note": "192.168.112.0/24" }
-  ]
-}
-```
+## 管理窗口能做什么
 
-- `siteID` 为空 = 默认站点（家里）；`office` 对应办公网。要加新站点，在 `sites` 里加一项、home 端用同样的 `-site` 连 relay 即可。
-- 改完配置后，托盘里切一次站点（或退出重开）生效。
+打开「私有隧道」后进入卡片式管理面板：
 
-## 代理怎么用
+| 区域 | 功能 |
+|---|---|
+| 连接状态 | 状态灯、当前环境、连接池、活跃流、流量 收/发、延迟；**连接 / 断开 / 测试连通性** |
+| 账号与登录 | 登录（relay + 账号 + 密码）、退出登录、**管理账号…**（账号列表 / 新建带「随机」初始密码 / 改密 / 改网络 / 删除 / 创建后一键复制「账号+密码+可访问网络」） |
+| 环境 | 家里 / 办公网 等站点芯片，点一下切换（自动用新 `-site` 重启 client） |
+| 内网资产 | 卡片列表（名称、地址、协议）；**打开**（https/http/ssh/smb/rdp/vnc）、**唤醒**（配了 MAC 的资产，WOL）、添加/编辑/删除 |
+| 端口转发 | 添加/删除临时转发规则（`本地端口:目标主机:目标端口`），改完自动重启 client |
+| 高级 | **全局直连（TUN，WinTUN）**开关、重建连接池、开机自启 |
+| 日志 | 查看 `client.log`、重载配置 |
 
-托盘在本机开 **SOCKS5：127.0.0.1:1080**：
+托盘（右下角蓝色盾牌）常驻：右键可「打开管理窗口 / 连接 / 断开 / 退出」。关掉管理窗口程序仍在托盘运行。
 
-```bat
-curl --socks5-hostname 127.0.0.1:1080 http://10.10.1.91:18099/
-ssh -o ProxyCommand="nc -X 5 -x 127.0.0.1:1080 %h %p" root@10.10.1.91
-```
+## 登录与账号（与 Mac 一致）
 
-浏览器要手动设 SOCKS5 代理。`mstsc` 不支持 SOCKS，Windows 上远程桌面请用 Web 网关入口（浏览器里开，不受此限制）。
+- relay 开了账号认证（`-auth-file`）后，客户端必须用账号登录。管理窗口「账号」区 → 登录 → 输入管理员发的账号密码 → 登录成功后自动建隧道；「环境」里只列出该账号有权限的网络。
+- 管理员在「管理账号…」里输管理密码（首次输入后存 DPAPI）后即可远程建号/改密/绑网络/删除，不用改配置文件。
+- 退出登录会清掉本机保存的账号凭据并断开隧道。
+
+## 代理与全局直连
+
+- **SOCKS5**：本机 `127.0.0.1:1080`。浏览器等不认 SOCKS 的程序配一下代理即可，或加端口转发。
+- **全局直连（TUN）**：管理窗口「高级」区开启。用 WinTUN 驱动建虚拟网卡并接管 `tunRoutes` 里的网段，程序不用配代理。**需要以管理员身份运行程序**（否则 client 会报权限错误，管理窗口会显示）。
+  - `wintun.dll` 必须与 `client.exe` 同目录（安装包/zip 已带）。
+- `mstsc`（远程桌面）不支持 SOCKS，开 TUN 后可直接 `mstsc /v:内网IP`。
 
 ## 重新打包
 
-在 Mac 上执行：
+在 Mac 上执行（需先 `brew install nsis` 生成 EXE 安装程序）：
 
 ```bash
 cd tunnel
-python3 make_windows_icon.py          # 从 mac 图标源生成 .ico（同源，保证一致）
-bash app/win/build-windows.sh         # 编译 + 配置 + 说明 + zip
+bash app/win/build-windows.sh
 ```
 
-产物在 `tunnel/app/win/dist/`。
+产物在 `tunnel/app/win/dist/`：绿色 zip + NSIS 安装程序 exe。
 
-- `client.exe` 由 `cmd/client` 交叉编译（`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`）。
-- 托盘程序在 `app/win/`（独立 Go 模块，`getlantern/systray` + `golang.org/x/sys`）。构建脚本用 `GOPROXY=off` 走本地模块缓存，离线可打。
-- 图标 ico 由 `make_windows_icon.py` 复用 `make_app_icon.py` 的绘制函数生成，与 Mac 版是同一份像素；托盘运行时用 `go:embed` 把它编进 exe，不依赖外部文件。
-
-已知限制：exe 文件本身在资源管理器里仍显示系统默认图标（Go 交叉编译不带 PE 资源，本机无 windres/rcedit 无法注入）。**托盘和菜单里显示的是正确同款图标**，这是用户实际看到的部分。要改 exe 文件图标，在 Windows 上用 Resource Hacker 之类的工具换即可。
-
-## 为什么这样设计
-
-托盘只管生命周期，隧道逻辑全在独立的 `client.exe`：
-
-- client 是经过验证的二进制（站点、连接池、SOCKS、超时处理都在里面），不改它就不会引入回归。
-- 托盘切站点 = 换 `-site` 参数重启子进程，逻辑简单、故障面小。
-- 子进程以 `HideWindow` 启动，托盘本身是 GUI 子系统，全程不弹控制台。
-- 两个 exe 只依赖 `kernel32.dll` + 系统自带 DLL，解压即用，不用装运行时。
+构建要点：
+- `client.exe`、`tunnelctl.exe` 由 `cmd/` 交叉编译（`GOOS=windows GOARCH=amd64 CGO_ENABLED=0`）
+- `私有隧道.exe` 在 `app/win/`（独立 Go 模块：`getlantern/systray` + `jchv/go-webview2`）——go-webview2 内嵌 WebView2Loader.dll，无需单独分发
+- `wintun.dll` 来源：`tunnel/app/win/wintun-amd64.dll`（wintun.net 0.14.1 的 amd64 版）
+- 安装脚本：`app/win/installer.nsi`（NSIS，Unicode，中文）
